@@ -1,0 +1,119 @@
+import Foundation
+
+/// 패널에 다시 그릴 메시지 하나.
+public struct ChatMessage: Codable, Equatable, Sendable {
+    public enum Role: String, Codable, Sendable { case user, assistant }
+    public var role: Role
+    public var text: String
+    public var date: Date
+    /// 질문에 붙인 선택 문단(쪽, 글).
+    public var selection: Selection?
+    /// 답이 멈춤으로 끝났으면 true.
+    public var stopped: Bool
+    /// 답 대신 보인 오류 문구.
+    public var error: String?
+
+    public struct Selection: Codable, Equatable, Sendable {
+        public var page: Int
+        public var text: String
+        public init(page: Int, text: String) { self.page = page; self.text = text }
+    }
+
+    public init(role: Role, text: String, date: Date = Date(), selection: Selection? = nil,
+                stopped: Bool = false, error: String? = nil) {
+        self.role = role
+        self.text = text
+        self.date = date
+        self.selection = selection
+        self.stopped = stopped
+        self.error = error
+    }
+}
+
+/// 논문 하나의 대화.
+public struct ChatSession: Codable, Equatable, Sendable {
+    /// CLI 세션 ID(`--session-id`로 만들고 `--resume`로 이어 감).
+    public var sessionID: String
+    public var createdAt: Date
+    public var lastUsedAt: Date
+    /// 처음 보낸 논문 본문의 해시. 논문 파일이 바뀌었는지 볼 때 쓴다.
+    public var contextHash: String
+    /// 본문을 이미 보낸 쪽(1부터). 처음 보낸 쪽과 `[[NEED]]`로 더 보낸 쪽.
+    public var sentPages: [Int]
+    public var messages: [ChatMessage]
+
+    public init(sessionID: String = UUID().uuidString.lowercased(), createdAt: Date = Date(),
+                contextHash: String, sentPages: [Int] = [], messages: [ChatMessage] = []) {
+        self.sessionID = sessionID
+        self.createdAt = createdAt
+        self.lastUsedAt = createdAt
+        self.contextHash = contextHash
+        self.sentPages = sentPages
+        self.messages = messages
+    }
+
+    /// 첫 질문을 아직 보내지 않았으면(세션 파일이 아직 없음) true.
+    public var isFresh: Bool { !messages.contains { $0.role == .assistant && $0.error == nil } }
+}
+
+/// `~/Library/Application Support/PaperLibrary/Claude/sessions.json`.
+/// 논문 키(서재 항목 key, 서재 밖 PDF는 파일 경로) → 대화. SQLite·백업에는 넣지 않는다(지워도 되는 부가 정보).
+public final class ChatSessionStore: @unchecked Sendable {
+    public let url: URL
+    private var sessions: [String: ChatSession]
+    private let lock = NSLock()
+
+    public static var defaultDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PaperLibrary/Claude", isDirectory: true)
+    }
+
+    public init(url: URL = ChatSessionStore.defaultDirectory.appendingPathComponent("sessions.json")) {
+        self.url = url
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? Self.decoder.decode([String: ChatSession].self, from: data) {
+            sessions = decoded
+        } else {
+            sessions = [:]
+        }
+    }
+
+    public func session(for key: String) -> ChatSession? {
+        lock.withLock { sessions[key] }
+    }
+
+    public var keys: [String] { lock.withLock { Array(sessions.keys) } }
+
+    public func set(_ session: ChatSession, for key: String) throws {
+        lock.lock()
+        sessions[key] = session
+        let snapshot = sessions
+        lock.unlock()
+        try write(snapshot)
+    }
+
+    public func remove(_ key: String) throws {
+        lock.lock()
+        sessions[key] = nil
+        let snapshot = sessions
+        lock.unlock()
+        try write(snapshot)
+    }
+
+    private func write(_ snapshot: [String: ChatSession]) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Self.encoder.encode(snapshot).write(to: url, options: .atomic)
+    }
+
+    private static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }()
+    private static let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }()
+}

@@ -1,4 +1,5 @@
 import AppKit
+import ClaudeChat
 import CoreText
 import CryptoKit
 import PDFKit
@@ -7,6 +8,44 @@ import PaperMarkLibrary
 
 // 사용법: pmcheck <출력 폴더>
 // 텍스트 PDF를 만들고, 형광펜을 칠해 저장한 뒤 다시 열어 주석이 보존되는지 확인한다.
+
+// pmcheck --claude-context <pdf>...: 실제 논문에서 Claude에게 넘길 본문을 어떻게 나누는지 보여 준다(읽기만).
+if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--claude-context" {
+    for path in CommandLine.arguments.dropFirst(2) {
+        guard let pdf = PDFDocument(url: URL(fileURLWithPath: path)) else { print("열 수 없음:", path); continue }
+        let ctx = PaperContext.from(document: pdf, meta: .init(title: URL(fileURLWithPath: path).lastPathComponent))
+        print("\(URL(fileURLWithPath: path).lastPathComponent): \(ctx.pages.count)쪽, 처음 보낼 본문 약 \(ctx.bodyTokens) 토큰, 뺀 부분: \(ctx.omitted.map(\.label).joined(separator: "; "))")
+    }
+    exit(0)
+}
+
+// pmcheck --claude-ask <pdf> <model> <작업 폴더> <질문>: 실제 claude로 질문 하나(사용량이 드니 확인할 때만).
+if CommandLine.arguments.count > 5, CommandLine.arguments[1] == "--claude-ask" {
+    let a = CommandLine.arguments
+    guard let pdf = PDFDocument(url: URL(fileURLWithPath: a[2])), let exe = ClaudeLocator.find() else { print("PDF나 claude 없음"); exit(1) }
+    let work = URL(fileURLWithPath: a[4])
+    let ctx = PaperContext.from(document: pdf, meta: .init(title: URL(fileURLWithPath: a[2]).deletingPathExtension().lastPathComponent))
+    print("보냄: p.\(PaperContext.rangeText(ctx.includedPages)) / 뺌: \(ctx.omitted.map(\.label).joined(separator: "; "))")
+    var done: ChatTurn.Outcome?
+    let started = Date()
+    var firstText: TimeInterval?
+    let turn = ChatTurn(request: .init(key: a[2], context: ctx, question: a[5], model: ClaudeModel(rawValue: a[3])),
+                        environment: .init(executable: exe, workingDirectory: work),
+                        store: ChatSessionStore(url: work.appendingPathComponent("sessions.json")),
+                        onText: { _ in if firstText == nil { firstText = Date().timeIntervalSince(started) } },
+                        onStatus: { if let s = $0 { print("상태:", s, String(format: "(%.1f초)", Date().timeIntervalSince(started))) } },
+                        onDone: { done = $0 })
+    turn.start()
+    while done == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    switch done! {
+    case .answered(let text, let r):
+        print(String(format: "첫 글자 %.1f초, 끝 %.1f초, 이번 실행 입력 %d(캐시 읽기 %d) 출력 %d", firstText ?? -1,
+                     Date().timeIntervalSince(started), r.inputTokens + r.cacheCreationTokens + r.cacheReadTokens, r.cacheReadTokens, r.outputTokens))
+        print(text)
+    default: print(done!)
+    }
+    exit(0)
+}
 
 let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? FileManager.default.currentDirectoryPath)
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
@@ -1734,6 +1773,382 @@ do {
     check(LibraryFilter.duplicates.includes(ea, duplicates: Set(found.keys))
           && !LibraryFilter.duplicates.includes(eg, duplicates: Set(found.keys)), "Duplicates 필터")
 } catch { check(false, "중복 찾기: \(error)") }
+
+// MARK: 리더 Claude 채팅: stream-json 파서, CLI 찾기·인자, 실행·멈춤·타임아웃, 대화 저장, resume 실패 후 새 세션
+do {
+    // 실제 CLI(2.1.332) 출력 견본에서 줄인 것.
+    let sample = """
+    {"type":"system","subtype":"hook_started","hook_name":"SessionStart:startup","session_id":"s-1"}
+    {"type":"system","subtype":"init","cwd":"/tmp","session_id":"s-1","tools":[],"model":"claude-haiku-5-5"}
+    {"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}
+    {"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}
+    {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"h"}}}
+    {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ello (p.1)"}}}
+    {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hello (p.1)"}]}}
+    {"duration_api_ms":1430,"session_id":"s-1","total_cost_usd":0.0009,"usage":{"input_tokens":2,"cache_creation_input_tokens":4075,"cache_read_input_tokens":0,"output_tokens":9},"is_error":false,"num_turns":1,"subtype":"success","result":"hello (p.1)","ttft_ms":1114,"type":"result","duration_ms":1157}
+    not json
+    """
+    let events = sample.split(separator: "\n").compactMap(StreamParser.parse)
+    check(events.first == .started(sessionID: "s-1", model: "claude-haiku-5-5"), "Claude 파서: init → 세션 ID·모델")
+    let deltas = events.compactMap { if case .textDelta(let t) = $0 { t } else { nil } }.joined()
+    check(deltas == "hello (p.1)", "Claude 파서: 델타 이어 붙이기 (\(deltas))")
+    check(events.contains(.assistantText("hello (p.1)")), "Claude 파서: assistant 완성 글")
+    if case .result(let r)? = events.last {
+        check(!r.isError && r.numTurns == 1 && r.cacheCreationTokens == 4075 && r.outputTokens == 9 && r.ttftMS == 1114,
+              "Claude 파서: result 사용량")
+    } else { check(false, "Claude 파서: result") }
+    check(events.count == 5, "Claude 파서: hook·rate_limit·모르는 줄 무시 (\(events.count))")
+    let missing = #"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"result":"","errors":["No conversation found with session ID: x"]}"#
+    if case .result(let r)? = StreamParser.parse(missing) {
+        check(ClaudeFailure.classify(errorText: r.errorText) == .sessionMissing, "Claude 오류: 세션 없음")
+    } else { check(false, "Claude 오류: 세션 없음 파싱") }
+    check(ClaudeFailure.classify(errorText: "Claude AI usage limit reached|resets 5pm") == .usageLimit("Claude AI usage limit reached|resets 5pm"),
+          "Claude 오류: 사용 한도")
+    check(ClaudeFailure.classify(errorText: "Invalid API key · Please run /login") == .notLoggedIn, "Claude 오류: 로그인 안 됨")
+
+    // 줄이 조각나 오고, 한글이 바이트 중간에서 잘려도 이어 읽는다.
+    var buffer = LineBuffer()
+    let bytes = Array("{\"a\":\"가나\"}\n{\"b\":1}\n{\"c\"".utf8)
+    var got = buffer.append(Data(bytes[0..<7])) + buffer.append(Data(bytes[7...]))
+    check(got == [#"{"a":"가나"}"#, #"{"b":1}"#], "Claude 줄 끊기: 조각·한글 경계")
+    got = buffer.flush()
+    check(got == [#"{"c""#], "Claude 줄 끊기: 끝에 남은 줄")
+
+    // 인자
+    let sys = URL(fileURLWithPath: "/tmp/system.md")
+    let newArgs = ClaudeCommand.arguments(session: .new("abc"), model: .sonnet, effort: .high, systemPromptFile: sys)
+    check(newArgs.starts(with: ["-p", "--output-format", "stream-json"]) && newArgs.contains("--include-partial-messages"),
+          "Claude 인자: stream-json")
+    if let i = newArgs.firstIndex(of: "--tools") { check(newArgs[i + 1] == "", "Claude 인자: 도구 끔") }
+    else { check(false, "Claude 인자: 도구 끔") }
+    check(newArgs.suffix(6) == ["--session-id", "abc", "--model", "sonnet", "--effort", "high"], "Claude 인자: 새 세션·모델·effort")
+    let resumeArgs = ClaudeCommand.arguments(session: .resume("abc"), model: nil, effort: nil, systemPromptFile: sys)
+    check(resumeArgs.suffix(2) == ["--resume", "abc"] && !resumeArgs.contains("--model"), "Claude 인자: resume, 모델 생략")
+
+    // CLI 찾기: 설정 경로 > 흔한 자리 > 로그인 셸
+    let claudeDir = outDir.appendingPathComponent("claude-check")
+    try? FileManager.default.removeItem(at: claudeDir)
+    let fakeHome = claudeDir.appendingPathComponent("home")
+    try FileManager.default.createDirectory(at: fakeHome.appendingPathComponent(".local/bin"), withIntermediateDirectories: true)
+    func makeExecutable(_ url: URL, _ body: String) throws {
+        try body.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+    let fake = claudeDir.appendingPathComponent("fake-claude")
+    let homeClaude = fakeHome.appendingPathComponent(".local/bin/claude")
+    try makeExecutable(homeClaude, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n")
+    check(ClaudeLocator.find(configured: nil, home: fakeHome, shellLookup: { nil })?.path == homeClaude.path
+          || FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/claude"),
+          "Claude 찾기: ~/.local/bin")
+    check(ClaudeLocator.find(configured: homeClaude.path, home: claudeDir, shellLookup: { nil })?.path == homeClaude.path,
+          "Claude 찾기: 설정 경로 먼저")
+    check(ClaudeLocator.version(of: homeClaude) == "9.9.9 (Claude Code)", "Claude 찾기: --version")
+
+    // 가짜 claude: FAKE_MODE에 따라 견본 stream-json을 찍는다. 받은 인자와 stdin을 FAKE_LOG에 남긴다.
+    try makeExecutable(fake, #"""
+    #!/bin/bash
+    sid=""; resume=""
+    while [ $# -gt 0 ]; do
+      case "$1" in --session-id) sid="$2"; shift;; --resume) resume="$2"; sid="$2"; shift;; esac
+      shift
+    done
+    input=$(cat)
+    printf '%s\t%s\t%s\n' "${resume:+resume}" "$sid" "${input//$'\n'/ }" >> "$FAKE_LOG"
+    if [ -n "$resume" ] && ! grep -qx "$resume" "$FAKE_KNOWN" 2>/dev/null; then
+      echo "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"num_turns\":0,\"session_id\":\"$sid\",\"errors\":[\"No conversation found with session ID: $sid\"]}"
+      echo "No conversation found with session ID: $sid" >&2
+      exit 1
+    fi
+    delta() { echo "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$1\"}}}"; }
+    case "$FAKE_MODE" in
+      hang) exec sleep 30;;
+      crash) echo "boom" >&2; exit 3;;
+    esac
+    echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$sid\",\"model\":\"fake\"}"
+    case "$FAKE_MODE" in
+      stall) exec sleep 30;;
+      slow) for i in $(seq 1 40); do delta "w$i "; sleep 0.1; done;;
+      need|needloop) if [ "$FAKE_MODE" = needloop ] || [[ "$input" != *"requested"* ]]; then
+          echo "$sid" >> "$FAKE_KNOWN"; delta "[[NEED"; delta " p.5]]"
+          echo "{\"type\":\"result\",\"is_error\":false,\"num_turns\":1,\"result\":\"[[NEED p.5]]\",\"session_id\":\"$sid\"}"; exit 0
+        fi;;
+      limit) echo "{\"type\":\"result\",\"is_error\":true,\"num_turns\":1,\"result\":\"Claude AI usage limit reached|resets 5pm\",\"session_id\":\"$sid\"}"; exit 1;;
+    esac
+    echo "$sid" >> "$FAKE_KNOWN"
+    delta "답: "; delta "${#input}자 (p.1)"
+    echo "{\"type\":\"result\",\"is_error\":false,\"subtype\":\"success\",\"num_turns\":1,\"result\":\"답: ${#input}자 (p.1)\",\"session_id\":\"$sid\",\"usage\":{\"output_tokens\":5}}"
+    """#)
+    let log = claudeDir.appendingPathComponent("log.tsv"), known = claudeDir.appendingPathComponent("known.txt")
+    func env(_ mode: String) -> [String: String] {
+        ClaudeEnvironment.make(extra: ["FAKE_MODE": mode, "FAKE_LOG": log.path, "FAKE_KNOWN": known.path])
+    }
+    func logLines() -> [[String]] {
+        ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n")
+            .map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
+    }
+    func wait(_ seconds: TimeInterval, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(seconds)
+        while !done() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+
+    // 실행 한 번: 델타가 오고 result로 끝남, stdin으로 질문을 넘김
+    func runFake(_ mode: String, input: String = "질문", first: TimeInterval = 5, stall: TimeInterval = 5,
+                 stopAfter: TimeInterval? = nil) -> (ClaudeRun.Outcome?, [ClaudeEvent], TimeInterval) {
+        var outcome: ClaudeRun.Outcome?
+        var events: [ClaudeEvent] = []
+        let run = ClaudeRun(options: .init(executable: fake, arguments: ["--session-id", "run-\(mode)"], input: input,
+                                           workingDirectory: claudeDir.appendingPathComponent("work"),
+                                           environment: env(mode), firstOutputTimeout: first, stallTimeout: stall, killGrace: 0.5),
+                            onEvent: { events.append($0) }, onDone: { outcome = $0 })
+        let started = Date()
+        do { try run.start() } catch { check(false, "Claude 실행: \(error)") }
+        if let stopAfter {
+            wait(stopAfter) { false }
+            run.stop()
+        }
+        wait(15) { outcome != nil }
+        return (outcome, events, Date().timeIntervalSince(started))
+    }
+
+    let (ok, okEvents, _) = runFake("ok", input: String(repeating: "가", count: 200_000))
+    if case .finished(let r, _)? = ok {
+        check(!r.isError && r.text == "답: 200000자 (p.1)", "Claude 실행: 긴 stdin(20만 자) 전달·result (\(r.text))")
+    } else { check(false, "Claude 실행: 끝남 \(String(describing: ok))") }
+    check(okEvents.first == .started(sessionID: "run-ok", model: "fake") && okEvents.contains(.textDelta("답: ")),
+          "Claude 실행: init·델타 사건")
+
+    let (stopped, _, stopTime) = runFake("slow", stopAfter: 0.5)
+    if case .stopped(let partial)? = stopped {
+        check(partial.hasPrefix("w1 ") && !partial.contains("w40"), "Claude 멈춤: 받은 데까지 남김 (\(partial.split(separator: " ").count)조각)")
+    } else { check(false, "Claude 멈춤: \(String(describing: stopped))") }
+    check(stopTime < 3, "Claude 멈춤: 바로 끝남 (\(String(format: "%.1f", stopTime))초)")
+
+    let (hang, _, hangTime) = runFake("hang", first: 1)
+    check(hang == .timedOut(partial: "", firstOutput: true) && hangTime < 4,
+          "Claude 타임아웃: 첫 줄 안 옴 (\(String(format: "%.1f", hangTime))초)")
+    let (stall, _, stallTime) = runFake("stall", stall: 1)
+    check(stall == .timedOut(partial: "", firstOutput: false) && stallTime < 4,
+          "Claude 타임아웃: 출력 멈춤 (\(String(format: "%.1f", stallTime))초)")
+
+    let (crash, _, _) = runFake("crash")
+    if case .failed(let code, let stderr, _)? = crash {
+        check(code == 3 && stderr.contains("boom"), "Claude 실패: result 없이 끝남·stderr")
+    } else { check(false, "Claude 실패: \(String(describing: crash))") }
+
+    // 대화: 첫 질문은 새 세션+본문, 다음은 resume+질문만, 세션 파일 없으면 새 세션으로 본문 다시
+    try? FileManager.default.removeItem(at: log)
+    let store = ChatSessionStore(url: claudeDir.appendingPathComponent("sessions.json"))
+    let turnEnv = ChatTurn.Environment(executable: fake, workingDirectory: claudeDir.appendingPathComponent("work"),
+                                       processEnvironment: env("ok"), firstOutputTimeout: 5, stallTimeout: 5, killGrace: 0.5)
+    func ask(_ q: String, environment: ChatTurn.Environment? = nil) -> ChatTurn.Outcome? {
+        var outcome: ChatTurn.Outcome?
+        var streamed = ""
+        let turn = ChatTurn(request: .init(key: "paper-1", contextHash: "h1", firstInput: [.text("<paper>본문</paper>\n질문: \(q)")],
+                                           firstPages: [1, 2], followUpInput: [.text("질문: \(q)")],
+                                           userMessage: ChatMessage(role: .user, text: q)),
+                            environment: environment ?? turnEnv, store: store,
+                            onText: { streamed = $0 }, onDone: { outcome = $0 })
+        turn.start()
+        wait(10) { outcome != nil }
+        if case .answered(let text, _)? = outcome { check(streamed == text, "Claude 대화: 실시간 글 = 최종 답") }
+        return outcome
+    }
+    _ = ask("첫 질문")
+    _ = ask("두 번째")
+    var lines = logLines()
+    let sid = store.session(for: "paper-1")?.sessionID ?? "?"
+    check(lines.count == 2 && lines[0][0] == "" && lines[0][1] == sid && lines[0][2].contains("<paper>본문</paper>"),
+          "Claude 대화: 첫 질문 = 새 세션 + 본문")
+    check(lines.count == 2 && lines[1][0] == "resume" && lines[1][1] == sid && lines[1][2].contains(#""text":"질문: 두 번째""#) && !lines[1][2].contains("<paper>"),
+          "Claude 대화: 다음 질문 = resume + 질문만")
+    let saved = ChatSessionStore(url: store.url).session(for: "paper-1")
+    check(saved?.messages.map(\.role) == [.user, .assistant, .user, .assistant] && saved?.sentPages == [1, 2]
+          && saved?.contextHash == "h1", "Claude 대화: sessions.json에 질문·답·보낸 쪽 저장")
+
+    // 세션 파일이 지워진 것처럼: known을 비우면 resume가 실패 → 새 세션 + 본문 다시
+    try "".write(to: known, atomically: true, encoding: .utf8)
+    let recovered = ask("세 번째")
+    lines = logLines()
+    let newSid = store.session(for: "paper-1")?.sessionID ?? "?"
+    if case .answered? = recovered {
+        check(lines.count == 4 && lines[2][0] == "resume" && lines[3][0] == "" && lines[3][1] == newSid && newSid != sid
+              && lines[3][2].contains("<paper>"), "Claude 대화: resume 실패 → 새 세션으로 본문 다시")
+    } else { check(false, "Claude 대화: resume 실패 복구 \(String(describing: recovered))") }
+    check(store.session(for: "paper-1")?.messages.count == 6, "Claude 대화: 복구해도 이전 메시지 유지")
+
+    // 한도 오류는 문구 그대로, 기록에 오류로 남김
+    let limited = ask("네 번째", environment: .init(executable: fake, workingDirectory: turnEnv.workingDirectory,
+                                                  processEnvironment: env("limit"), firstOutputTimeout: 5, stallTimeout: 5))
+    check(limited == .failed(.usageLimit("Claude AI usage limit reached|resets 5pm")), "Claude 대화: 사용 한도 오류")
+    check(store.session(for: "paper-1")?.messages.last?.error?.contains("resets 5pm") == true, "Claude 대화: 오류를 기록에 남김")
+
+
+    // MARK: 2단계: 본문 추출, References·Appendix 빼기, [[NEED]]
+    check(PaperContext.isReferencesHeading("References") && PaperContext.isReferencesHeading("7 REFERENCES")
+          && PaperContext.isReferencesHeading("VI. References") && !PaperContext.isReferencesHeading("References are listed below"),
+          "Claude 본문: References 제목 줄 찾기")
+    check(PaperContext.isAppendixHeading("Appendix A Proofs") && PaperContext.isAppendixHeading("A P P E N D I X") == false
+          && PaperContext.isAppendixHeading("APPENDIX") && PaperContext.isAppendixHeading("Appendix B: More results")
+          && !PaperContext.isAppendixHeading("Appendix A shows the full derivation of the bound."),
+          "Claude 본문: Appendix 제목 줄 찾기")
+    let raw = [
+        "Graph Paper\nAbstract. We propose recom-\nmender graphs.",
+        "2 Method\nOur method uses message passing.",
+        "3 Experiments\nWe evaluate on three datasets.",
+        "5 Conclusion\nWe conclude.\nReferences\n[1] A. Author. Old paper. 2020.",
+        "[2] B. Author. Another paper. 2021.",
+        "Appendix A Proofs\nProof of Theorem 1 goes here.",
+    ]
+    let ctx = PaperContext.build(rawPages: raw, meta: .init(title: "Graph \"Paper\"", authors: "Kim, Lee", year: "2025"))
+    check(ctx.omitted.map(\.label) == ["References p.4–5", "Appendix p.6"], "Claude 본문: 뺀 부분 목록 \(ctx.omitted.map(\.label))")
+    check(ctx.pages[3].body == "5 Conclusion We conclude." && ctx.pages[3].rest.hasPrefix("References [1]"),
+          "Claude 본문: References가 쪽 가운데서 시작하면 앞부분만")
+    check(ctx.fullySentPages == [1, 2, 3] && !ctx.pages[4].included && !ctx.pages[5].included, "Claude 본문: 처음 보내는 쪽")
+    check(ctx.pages[0].body.contains("recommender graphs"), "Claude 본문: 하이픈 줄바꿈 잇기")
+    let first = ctx.firstMessage(question: "핵심이 뭐야?", selection: .init(page: 2, text: "message passing"),
+                                 highlights: [.init(page: 3, text: "three datasets", color: "yellow")])
+    check(first.hasPrefix(#"<paper title="Graph &quot;Paper&quot;" authors="Kim, Lee" year="2025">"#)
+          && first.contains("Omitted (not included below; ask with [[NEED p.X-Y]] if needed): References p.4–5; Appendix p.6")
+          && first.contains("[p.4] 5 Conclusion We conclude.\n") && !first.contains("[p.5]") && !first.contains("Old paper"),
+          "Claude 첫 메시지: 머리·뺀 부분·쪽 표지")
+    check(first.hasSuffix("</paper>\n<highlights>\n[p.3] \"three datasets\" (yellow)\n</highlights>\n<selection page=\"2\">message passing</selection>\n질문: 핵심이 뭐야?"),
+          "Claude 첫 메시지: 형광펜·선택·질문")
+    check(PaperContext.followUp(question: "또?") == "질문: 또?", "Claude 이어 묻기: 질문만")
+    let (pm, pmPages, pmLabel) = ctx.pagesMessage(for: [4, 5, 9], alreadySent: Set(ctx.fullySentPages))
+    check(pmPages == [4, 5] && pmLabel == "References" && pm.contains("[p.4] References [1]") && !pm.contains("We conclude")
+          && pm.contains("[p.5] [2] B. Author"), "Claude [[NEED]]: 뒷부분·안 보낸 쪽만 보냄")
+    let (again, againPages, _) = ctx.pagesMessage(for: [2], alreadySent: Set(ctx.fullySentPages))
+    check(againPages.isEmpty && again.contains("already"), "Claude [[NEED]]: 이미 보낸 쪽은 다시 안 보냄")
+    check(PaperContext.build(rawPages: raw, meta: .init()).contextHash == ctx.contextHash
+          && PaperContext.build(rawPages: raw.dropLast() + ["changed"], meta: .init()).contextHash != ctx.contextHash,
+          "Claude 본문: contextHash")
+    let lettered = PaperContext.build(rawPages: ["Intro\nBody.", "Results\nMore.", "References\nA. Vaswani, N. Shazeer. Attention.\nA Smith and B Jones",
+                                                 "A Dataset and Preprocessing\nWe use X.", "B Implementation Details\nAdam."], meta: .init())
+    check(lettered.omitted.map(\.label) == ["References p.3", "Appendix p.4–5"], "Claude 본문: 'A …' 'B …' 글자 제목 부록 \(lettered.omitted.map(\.label))")
+    let glued = PaperContext.build(rawPages: ["Intro\nWe study references in RS.", "Method\nOther References\nbody.",
+                                              "WSDM ’26, February 22-26, 2026, Boise, Idaho, USA References\n[1] Keqin Bao. 2023."], meta: .init())
+    check(glued.omitted.map(\.label) == ["References p.3"], "Claude 본문: 머리글에 붙은 References(ACM) \(glued.omitted.map(\.label))")
+    // 길면 가운데 쪽부터 뺀다
+    let long = (1...9).map { "Section \($0)\n" + String(repeating: "word ", count: 400) }
+    let trimmed = PaperContext.build(rawPages: long, meta: .init(), budgetTokens: 2000)
+    check(trimmed.bodyTokens <= 2000 && trimmed.pages.first!.included && trimmed.pages.last!.included
+          && trimmed.omitted.allSatisfy { $0.title == "Body (middle)" } && !trimmed.omitted.isEmpty,
+          "Claude 본문: 길면 가운데 쪽 빼기 \(trimmed.omitted.map(\.label))")
+    check(NeedRequest.pages(in: " [[NEED p.12-14]]\n") == [12, 13, 14] && NeedRequest.pages(in: "[[NEED pp. 3–4, p.9]]") == [3, 4, 9]
+          && NeedRequest.pages(in: "The answer is [[NEED p.2]]") == nil && NeedRequest.pages(in: "[[NEED soon]]") == nil,
+          "Claude [[NEED]] 읽기")
+    check(NeedRequest.mightBe("") && NeedRequest.mightBe(" [[NE") && NeedRequest.mightBe("[[NEED p.1")
+          && !NeedRequest.mightBe("이 논문") && !NeedRequest.mightBe("[1]"), "Claude [[NEED]] 실시간 숨김 판정")
+    // 실제 PDF에서 뽑기
+    let pdfCtx = PaperContext.from(document: doc, meta: .init(title: "sample"))
+    check(pdfCtx.pages.count == 2 && pdfCtx.pages[0].body.hasPrefix("Page 1.") && pdfCtx.omitted.isEmpty,
+          "Claude 본문: PDF에서 쪽마다 뽑기")
+
+    // 가짜 claude가 [[NEED p.5]]로 답하면 그 쪽을 보내고 두 번째 답만 보인다
+    try? FileManager.default.removeItem(at: log)
+    var statuses: [String?] = [], shown: [String] = []
+    var needOutcome: ChatTurn.Outcome?
+    let needTurn = ChatTurn(request: .init(key: "paper-need", context: ctx, question: "참고문헌 2번은?"),
+                            environment: .init(executable: fake, workingDirectory: turnEnv.workingDirectory,
+                                               processEnvironment: env("need"), firstOutputTimeout: 5, stallTimeout: 5),
+                            store: store, onText: { shown.append($0) }, onStatus: { statuses.append($0) },
+                            onDone: { needOutcome = $0 })
+    needTurn.start()
+    wait(10) { needOutcome != nil }
+    lines = logLines()
+    if case .answered(let text, _)? = needOutcome {
+        check(!text.contains("NEED") && shown.allSatisfy { !$0.contains("[[") }, "Claude [[NEED]]: 요청 표시는 화면에 안 보임")
+    } else { check(false, "Claude [[NEED]]: 답 \(String(describing: needOutcome))") }
+    check(statuses.first == "References 읽는 중…" && statuses.last == .some(nil), "Claude [[NEED]]: 'References 읽는 중…' 표시 \(statuses)")
+    check(lines.count == 2 && lines[1][0] == "resume" && lines[1][2].contains("[p.5] [2] B. Author"),
+          "Claude [[NEED]]: 같은 세션에 그 쪽 보냄")
+    let needSession = store.session(for: "paper-need")
+    check(needSession?.sentPages == [1, 2, 3, 5] && needSession?.messages.map(\.role) == [.user, .assistant],
+          "Claude [[NEED]]: 보낸 쪽 기록, 요청 답은 기록에 안 남김")
+    // 계속 요청하면 두 번까지만 보내고 멈춘다
+    try? FileManager.default.removeItem(at: log)
+    var loopOutcome: ChatTurn.Outcome?
+    let loopTurn = ChatTurn(request: .init(key: "paper-loop", context: ctx, question: "?"),
+                            environment: .init(executable: fake, workingDirectory: turnEnv.workingDirectory,
+                                               processEnvironment: env("needloop"), firstOutputTimeout: 5, stallTimeout: 5),
+                            store: store, onText: { _ in }, onDone: { loopOutcome = $0 })
+    loopTurn.start()
+    wait(10) { loopOutcome != nil }
+    if case .failed(.other(let msg))? = loopOutcome {
+        check(logLines().count == 3 && msg.contains("계속 요청"), "Claude [[NEED]]: 되풀이는 두 번까지")
+    } else { check(false, "Claude [[NEED]]: 되풀이 \(String(describing: loopOutcome))") }
+
+
+    // PDF로 보내기(정민 결정 2026-11-30): 본문 쪽만 PDF로, 빼 둔 쪽은 [[NEED]] 때 그 쪽만 PDF로
+    let pdfPagesURL = claudeDir.appendingPathComponent("paper.pdf")
+    do {
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let pctx = CGContext(pdfPagesURL as CFURL, mediaBox: &box, nil)!
+        for text in raw {
+            pctx.beginPDFPage(nil)
+            let attr = NSAttributedString(string: text, attributes: [.font: NSFont(name: "Helvetica", size: 14)!])
+            let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(attr), CFRange(location: 0, length: 0),
+                                                 CGPath(rect: box.insetBy(dx: 72, dy: 72), transform: nil), nil)
+            CTFrameDraw(frame, pctx)
+            pctx.endPDFPage()
+        }
+        pctx.closePDF()
+    }
+    let paperPDF = PDFDocument(url: pdfPagesURL)!
+    let pctx = PaperContext.from(document: paperPDF, meta: .init(title: "Graph Paper"))
+    check(pctx.omitted.map(\.label) == ["References p.4–5", "Appendix p.6"] && pctx.fullySentPages == [1, 2, 3, 4],
+          "Claude PDF: 실제 PDF에서 뺀 부분 찾기, References가 시작하는 쪽은 통째로 보냄 \(pctx.omitted.map(\.label))")
+    let pfirst = pctx.firstContent(question: "핵심?")
+    if pfirst.count == 2, case .pdf(let data) = pfirst[0], case .text(let header) = pfirst[1] {
+        check(PDFDocument(data: data)?.pageCount == 4 && header.contains("The attached PDF contains paper pages 1–4. Page mapping: PDF page 1 = p.1, PDF page 2 = p.2, PDF page 3 = p.3, and so on in order.")
+              && header.contains("References p.4–5; Appendix p.6") && header.hasSuffix("질문: 핵심?"),
+              "Claude PDF: 첫 메시지 = 본문 4쪽 PDF + 머리글·질문")
+    } else { check(false, "Claude PDF: 첫 메시지 꼴 \(pfirst.count)") }
+    let (pneed, pneedPages, pneedLabel) = pctx.pagesContent(for: [5, 6, 2], alreadySent: Set(pctx.fullySentPages))
+    if case .pdf(let data)? = pneed.first {
+        check(PDFDocument(data: data)?.pageCount == 2 && pneedPages == [5, 6] && pneedLabel == "References",
+              "Claude PDF: [[NEED]]에 그 쪽만 PDF로")
+    } else { check(false, "Claude PDF: [[NEED]] 꼴") }
+    let line = ChatInput.jsonLine(pfirst)
+    if let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+       let msg = obj["message"] as? [String: Any], let blocks = msg["content"] as? [[String: Any]] {
+        let src = blocks.first?["source"] as? [String: Any]
+        check(line.hasSuffix("}\n") && obj["type"] as? String == "user" && blocks.first?["type"] as? String == "document"
+              && src?["media_type"] as? String == "application/pdf" && blocks.last?["type"] as? String == "text"
+              && !line.contains(#"<\/paper>"#), "Claude PDF: stream-json 한 줄(document + text)")
+    } else { check(false, "Claude PDF: stream-json 줄 읽기") }
+    let manyPages = PaperContext.build(rawPages: (1...40).map { "Section \($0)\nshort." }, meta: .init(), budgetTokens: .max, maxPages: 25)
+    check(manyPages.includedPages.count == 25 && manyPages.omitted.map(\.title) == ["Body (middle)"],
+          "Claude PDF: 25쪽 넘으면 가운데 쪽 빼기")
+    // 가짜 claude로 한 바퀴: 첫 줄에 document, 이어 묻기엔 없음, [[NEED]]에 document
+    try? FileManager.default.removeItem(at: log)
+    for (q, mode) in [("참고문헌?", "need"), ("또?", "ok")] {
+        var done: ChatTurn.Outcome?
+        let t = ChatTurn(request: .init(key: "paper-pdf", context: pctx, question: q),
+                         environment: .init(executable: fake, workingDirectory: turnEnv.workingDirectory,
+                                            processEnvironment: env(mode), firstOutputTimeout: 5, stallTimeout: 5),
+                         store: store, onText: { _ in }, onDone: { done = $0 })
+        t.start()
+        wait(10) { done != nil }
+        if case .answered? = done {} else { check(false, "Claude PDF 대화 \(q): \(String(describing: done))") }
+    }
+    let plines = logLines()
+    check(plines.count == 3 && plines[0][2].contains(#""type":"document""#) && plines[1][0] == "resume"
+          && plines[1][2].contains(#""type":"document""#) && plines[1][2].contains("requested paper pages 5")
+          && plines[2][0] == "resume" && !plines[2][2].contains("document"),
+          "Claude PDF 대화: 첫 질문·[[NEED]]만 PDF, 이어 묻기는 글만")
+    check(store.session(for: "paper-pdf")?.sentPages == [1, 2, 3, 4, 5], "Claude PDF 대화: 보낸 쪽 기록")
+
+    // system.md: 작업 폴더에 쓰고 내용이 같으면 다시 쓰지 않음
+    let sysURL = try ClaudeSystemPrompt.install(in: claudeDir)
+    let before = try FileManager.default.attributesOfItem(atPath: sysURL.path)[.modificationDate] as? Date
+    Thread.sleep(forTimeInterval: 1.1)
+    _ = try ClaudeSystemPrompt.install(in: claudeDir)
+    let after = try FileManager.default.attributesOfItem(atPath: sysURL.path)[.modificationDate] as? Date
+    let sysText = try String(contentsOf: sysURL, encoding: .utf8)
+    check(before == after && sysText.contains("[[NEED p.X-Y]]"),
+          "Claude system.md 설치")
+} catch { check(false, "Claude 채팅: \(error)") }
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED", "→", outDir.path)
 exit(failures == 0 ? 0 : 1)
