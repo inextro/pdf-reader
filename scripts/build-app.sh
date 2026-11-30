@@ -33,6 +33,8 @@ vtool -set-build-version macos "$MIN_OS" "$(xcrun --sdk macosx --show-sdk-versio
 cp "$RES/Info.plist" "$APP/Contents/Info.plist"
 cp "$RES/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp -R Extension/Chrome "$APP/Contents/Resources/ChromeExtension"
+# 리더 Claude 패널의 대화 화면(marked + KaTeX). 네트워크 없이 앱 안에서 그린다.
+cp -R Resources/ClaudeWeb "$APP/Contents/Resources/ClaudeWeb"
 codesign --force --sign - "$APP"
 echo "built: $APP ($(lipo -archs "$APP/Contents/MacOS/$NAME"))"
 

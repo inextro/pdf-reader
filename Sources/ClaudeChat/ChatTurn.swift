@@ -18,6 +18,13 @@ public enum ClaudeSystemPrompt {
 
     """
 
+    /// 기본 프롬프트 + 사용자가 Quillo에 적은 설명(논문 읽을 때만 쓰는 Claude에 대한 것).
+    public static func compose(instructions: String) -> String {
+        let extra = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !extra.isEmpty else { return text }
+        return text + "\nInstructions from the reader (follow them unless they conflict with the rules above):\n" + extra + "\n"
+    }
+
     /// 작업 폴더에 system.md를 쓰고(내용이 다를 때만) 경로를 돌려준다.
     @discardableResult
     public static func install(in directory: URL, text: String = text) throws -> URL {
@@ -70,13 +77,18 @@ public final class ChatTurn: @unchecked Sendable {
         /// 논문 본문으로 요청을 만든다: 첫 질문이면 본문+질문, 이어 묻기면 질문만.
         public init(key: String, context: PaperContext, question: String,
                     selection: PaperContext.Highlight? = nil, highlights: [PaperContext.Highlight] = [],
+                    images: [ChatContent] = [], imageNames: [String] = [],
                     model: ClaudeModel? = .default, effort: ClaudeEffort? = nil) {
+            // 사진은 질문 글 바로 앞에 둔다(첫 질문이면 PDF 다음).
+            var first = context.firstContent(question: question, selection: selection, highlights: highlights)
+            first.insert(contentsOf: images, at: max(0, first.count - 1))
+            var user = ChatMessage(role: .user, text: question, selection: selection.map { .init(page: $0.page, text: $0.text) })
+            user.images = imageNames.isEmpty ? nil : imageNames
             self.init(key: key, contextHash: context.contextHash,
-                      firstInput: context.firstContent(question: question, selection: selection, highlights: highlights),
+                      firstInput: first,
                       firstPages: context.fullySentPages,
-                      followUpInput: [.text(PaperContext.followUp(question: question, selection: selection, highlights: highlights))],
-                      userMessage: ChatMessage(role: .user, text: question,
-                                               selection: selection.map { .init(page: $0.page, text: $0.text) }),
+                      followUpInput: images + [.text(PaperContext.followUp(question: question, selection: selection, highlights: highlights))],
+                      userMessage: user,
                       model: model, effort: effort, context: context)
         }
     }
@@ -88,10 +100,14 @@ public final class ChatTurn: @unchecked Sendable {
         public var firstOutputTimeout: TimeInterval
         public var stallTimeout: TimeInterval
         public var killGrace: TimeInterval
+        /// 사용자가 적은 설명. 시스템 프롬프트 끝에 붙는다.
+        public var instructions: String
 
         public init(executable: URL, workingDirectory: URL = ChatSessionStore.defaultDirectory,
                     processEnvironment: [String: String] = ClaudeEnvironment.make(),
-                    firstOutputTimeout: TimeInterval = 60, stallTimeout: TimeInterval = 120, killGrace: TimeInterval = 2) {
+                    firstOutputTimeout: TimeInterval = 60, stallTimeout: TimeInterval = 120, killGrace: TimeInterval = 2,
+                    instructions: String = "") {
+            self.instructions = instructions
             self.executable = executable
             self.workingDirectory = workingDirectory
             self.processEnvironment = processEnvironment
@@ -120,6 +136,8 @@ public final class ChatTurn: @unchecked Sendable {
     /// `[[NEED]]`에 답하는 횟수 한도(요청이 되풀이되지 않게).
     public static let maxNeedRounds = 2
     private var stopRequested = false
+    /// CLI가 알려 준 실제 모델 ID(system/init).
+    public private(set) var resolvedModel: String?
     /// 이번 실행이 새 세션인지(본문을 보냈는지).
     public private(set) var startedFresh = false
 
@@ -137,7 +155,10 @@ public final class ChatTurn: @unchecked Sendable {
         self.onDone = onDone
     }
 
+    private var startedAt = Date()
+
     public func start() {
+        startedAt = Date()
         var session = store.session(for: request.key)
         if session == nil || session!.isFresh {
             // 아직 답을 받은 적이 없으면 세션 파일이 없을 수 있으니 새로 만든다(이전 메시지는 남긴다).
@@ -160,7 +181,8 @@ public final class ChatTurn: @unchecked Sendable {
 
     private func launch(_ session: ChatSession, fresh: Bool, input: [ChatContent]? = nil) {
         let systemPrompt: URL
-        do { systemPrompt = try ClaudeSystemPrompt.install(in: env.workingDirectory) }
+        do { systemPrompt = try ClaudeSystemPrompt.install(in: env.workingDirectory,
+                                                            text: ClaudeSystemPrompt.compose(instructions: env.instructions)) }
         catch { return finish(.failed(.other("system.md: \(error.localizedDescription)"))) }
         let args = ClaudeCommand.arguments(session: fresh ? .new(session.sessionID) : .resume(session.sessionID),
                                            model: request.model, effort: request.effort,
@@ -174,6 +196,8 @@ public final class ChatTurn: @unchecked Sendable {
             guard let self, let run = self.run else { return }
             // `[[NEED …]]`일 수 있는 동안은 보이지 않는다.
             switch event {
+            case .started(_, let model):
+                if let model { self.resolvedModel = model }
             case .textDelta, .assistantText:
                 if !NeedRequest.mightBe(run.text) { self.onText(run.text) }
             default: break
@@ -183,7 +207,7 @@ public final class ChatTurn: @unchecked Sendable {
         })
         self.run = run
         do { try run.start() }
-        catch { finish(.failed(.other("claude 실행 실패: \(error.localizedDescription)"))) }
+        catch { finish(.failed(.other("Couldn't start claude: \(error.localizedDescription)"))) }
         if stopRequested { run.stop() }
     }
 
@@ -216,11 +240,11 @@ public final class ChatTurn: @unchecked Sendable {
                 let (message, sent, label) = context.pagesContent(for: wanted, alreadySent: Set(session.sentPages))
                 session.sentPages = Array(Set(session.sentPages).union(sent)).sorted()
                 try? store.set(session, for: request.key)
-                DispatchQueue.main.async { self.onStatus(label.isEmpty ? "읽는 중…" : "\(label) 읽는 중…") }
+                DispatchQueue.main.async { self.onStatus(label.isEmpty ? "Reading more pages…" : "Reading \(label)…") }
                 return launch(session, fresh: false, input: message)
             }
             if NeedRequest.pages(in: text) != nil {
-                return finish(.failed(.other("Claude가 논문의 다른 쪽을 계속 요청했어요. 질문을 바꾸거나 + 메뉴로 쪽을 직접 넣어 보세요.")))
+                return finish(.failed(.other("Claude kept asking for more pages. Try rephrasing the question.")))
             }
             finish(.answered(text, result))
         case .stopped(let partial):
@@ -230,7 +254,7 @@ public final class ChatTurn: @unchecked Sendable {
         case .failed(let code, let stderr, _):
             let failure = ClaudeFailure.classify(errorText: "", stderr: stderr)
             if case .other(let text) = failure {
-                finish(.failed(.other(text.isEmpty ? "claude가 끝났어요(코드 \(code))." : text)))
+                finish(.failed(.other(text.isEmpty ? "claude exited unexpectedly (code \(code))." : text)))
             } else {
                 finish(.failed(failure))
             }
@@ -241,11 +265,13 @@ public final class ChatTurn: @unchecked Sendable {
         if var session = store.session(for: request.key) {
             switch outcome {
             case .answered(let text, _):
-                session.messages.append(ChatMessage(role: .assistant, text: text))
+                session.messages.append(ChatMessage(role: .assistant, text: text, duration: Date().timeIntervalSince(startedAt),
+                                                    model: resolvedModel))
             case .stopped(let partial):
-                session.messages.append(ChatMessage(role: .assistant, text: partial, stopped: true))
+                session.messages.append(ChatMessage(role: .assistant, text: partial, stopped: true,
+                                                    duration: Date().timeIntervalSince(startedAt)))
             case .timedOut(let partial):
-                session.messages.append(ChatMessage(role: .assistant, text: partial, error: "응답이 멈췄어요."))
+                session.messages.append(ChatMessage(role: .assistant, text: partial, error: "The response stopped. Try again."))
             case .failed(let failure):
                 session.messages.append(ChatMessage(role: .assistant, text: "", error: failure.message))
             }
@@ -263,9 +289,9 @@ extension ClaudeFailure {
     /// 패널에 보일 문구.
     public var message: String {
         switch self {
-        case .usageLimit(let text): "Claude 사용 한도에 걸렸어요. \(text)"
-        case .notLoggedIn: "Claude Code에 로그인되어 있지 않아요. 터미널에서 `claude`를 한 번 실행해 로그인하세요."
-        case .sessionMissing: "이전 대화를 찾지 못했어요."
+        case .usageLimit(let text): "Claude usage limit reached. \(text)"
+        case .notLoggedIn: "Claude Code isn't signed in. Run `claude` once in Terminal to sign in."
+        case .sessionMissing: "Couldn't find the previous conversation."
         case .other(let text): text
         }
     }

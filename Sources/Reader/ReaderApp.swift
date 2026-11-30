@@ -106,9 +106,10 @@ public final class ReaderMenus: NSObject {
         return highlightMenu
     }
 
-    /// View 메뉴: Show Sidebar(서재 창의 사이드바도 같은 동작 이름이라 탭마다 맞게 간다), 확대·축소.
+    /// View 메뉴: Show Sidebar, Show Claude(⌘K, 오른쪽 Claude 패널), Show Sidebar(서재 창의 사이드바도 같은 동작 이름이라 탭마다 맞게 간다), 확대·축소.
     public func addViewItems(to view: NSMenu) {
         add(view, "Show Sidebar", #selector(ReaderPane.toggleSidebar(_:)), .toggleSidebar)
+        add(view, "Show Claude", #selector(ReaderPane.toggleClaudePanel(_:)), .toggleClaude)
         view.addItem(.separator())
         add(view, "Zoom In", #selector(ReaderPane.zoomInPDF(_:)), .zoomIn)
         add(view, "Zoom Out", #selector(ReaderPane.zoomOutPDF(_:)), .zoomOut)

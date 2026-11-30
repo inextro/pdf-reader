@@ -35,7 +35,7 @@ public enum ClaudeLocator {
             .split(separator: "\n").first.map(String.init)
     }
 
-    private static func run(_ executable: URL, _ arguments: [String], timeout: TimeInterval) -> String? {
+    static func run(_ executable: URL, _ arguments: [String], timeout: TimeInterval) -> String? {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -76,11 +76,49 @@ public enum ClaudeModel: String, CaseIterable, Codable, Sendable {
     case sonnet, opus, haiku, fable
     public static let `default`: ClaudeModel = .sonnet
     public var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+
+    /// 지금 이 별칭이 가리키는 모델 ID(2026-11 기준). 실제로 돌려 본 뒤에는 CLI가 알려 준 ID로 바꿔 쓴다.
+    public var knownID: String {
+        switch self {
+        case .sonnet: "claude-sonnet-5-5"
+        case .opus: "claude-opus-5-5"
+        case .haiku: "claude-haiku-5-5"
+        case .fable: "claude-fable-5-2"
+        }
+    }
+
+    /// "claude-sonnet-5-5" → "Sonnet 5.5". 꼴이 다르면 nil.
+    public static func displayName(of id: String) -> String? {
+        guard let m = id.range(of: #"claude-([a-z]+)-(\d+)-(\d+)"#, options: .regularExpression) else { return nil }
+        let parts = id[m].split(separator: "-")
+        guard parts.count == 4 else { return nil }
+        let name = parts[1].prefix(1).uppercased() + parts[1].dropFirst()
+        return "\(name) \(parts[2]).\(parts[3])"
+    }
 }
 
 public enum ClaudeEffort: String, CaseIterable, Codable, Sendable {
     case low, medium, high, xhigh, max
     public var title: String { rawValue }
+    /// 메뉴·버튼에 보이는 이름.
+    public var label: String {
+        switch self {
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        case .xhigh: "Extra High"
+        case .max: "Max"
+        }
+    }
+
+    /// Claude Code 설정(~/.claude/settings.json)의 effortLevel. `--effort`를 주지 않으면 이 값으로 돈다.
+    public static func userDefault(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ClaudeEffort? {
+        let url = home.appendingPathComponent(".claude/settings.json")
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let level = obj["effortLevel"] as? String else { return nil }
+        return ClaudeEffort(rawValue: level)
+    }
 }
 
 /// 한 번의 실행에 넘길 인자를 만든다.
@@ -99,6 +137,8 @@ public enum ClaudeCommand {
                     "--tools", "",
                     "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
                     "--disable-slash-commands",
+                    // 사용자 설정(~/.claude: 전역 CLAUDE.md, 훅)을 읽지 않는다. 논문 읽기에는 Quillo가 준 설명만 쓴다.
+                    "--setting-sources", "project",
                     "--system-prompt-file", systemPromptFile.path]
         switch session {
         case .new(let id): args += ["--session-id", id]
@@ -107,5 +147,39 @@ public enum ClaudeCommand {
         if let model { args += ["--model", model.rawValue] }
         if let effort { args += ["--effort", effort.rawValue] }
         return args
+    }
+}
+
+/// `claude auth status --json`: 로그인했는지, 어떤 계정·요금제인지. API를 부르지 않아 사용량이 들지 않는다.
+public struct ClaudeAuthStatus: Equatable, Sendable {
+    public var loggedIn: Bool
+    public var email: String?
+    public var subscription: String?
+    public var organization: String?
+
+    public init(loggedIn: Bool, email: String? = nil, subscription: String? = nil, organization: String? = nil) {
+        self.loggedIn = loggedIn
+        self.email = email
+        self.subscription = subscription
+        self.organization = organization
+    }
+
+    public static func parse(_ json: String) -> ClaudeAuthStatus? {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let loggedIn = obj["loggedIn"] as? Bool else { return nil }
+        return ClaudeAuthStatus(loggedIn: loggedIn, email: obj["email"] as? String,
+                                subscription: obj["subscriptionType"] as? String, organization: obj["orgName"] as? String)
+    }
+
+    /// "Team", "Max" 같은 보이는 이름.
+    public var planName: String? {
+        subscription.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+    }
+}
+
+extension ClaudeLocator {
+    /// 로그인 상태. 실행되지 않거나 읽지 못하면 nil.
+    public static func authStatus(of executable: URL) -> ClaudeAuthStatus? {
+        run(executable, ["auth", "status", "--json"], timeout: 10).flatMap(ClaudeAuthStatus.parse)
     }
 }

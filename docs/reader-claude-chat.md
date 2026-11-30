@@ -164,6 +164,24 @@
 - 쪽당 약 3.5천 토큰이다. 글만 보낼 때의 3~4배지만, Claude 데스크톱에 PDF를 첨부할 때와 같은 방식과 양이다.
 - `pmcheck --claude-ask <pdf> <model> <작업 폴더> <질문>`으로 실제 claude에 한 번 물을 수 있다(사용량이 드니 확인할 때만).
 
+**3단계 최종(2026-11-30, 정민 피드백 반영):**
+- 모양은 Claude 대화창을 따른다. 답은 말풍선 없이 웹 보기(`Resources/ClaudeWeb/chat.html`, marked 12.0.2 + KaTeX 0.16.11, MIT)로 그린다. Markdown·표·수식을 그리고, (p.N)을 누르면 그 쪽으로 간다. 질문은 오른쪽 카드에 둔다. 입력 상자 아래 줄에는 "Sonnet 5.5 · High" 버튼(작은 창에 모델 목록, effort 단계 버튼, 계정·Disconnect)과 동그란 보내기 버튼이 있다.
+- 처음 연결: Connect를 누르면 claude 찾기 → `claude auth status --json` → "Connected · 이메일 · 요금제 · Claude Code 버전" 화면과 Start 버튼이 나온다. 로그인이 안 되어 있으면 터미널에서 `claude auth login`을 연다.
+- 아이콘은 설치된 Claude 데스크톱 앱의 아이콘을 실행 중에 가져온다(레포에 로고 파일 없음). 앱이 없으면 sparkles를 쓴다.
+- 전역 ~/.claude(CLAUDE.md, 훅)는 읽지 않는다(`--setting-sources project`). 대신 입력 상자 위 "Instructions for Claude"에 적은 글을 시스템 프롬프트 끝에 붙인다. 모든 논문에 쓴다.
+- 사진: ⌘V로 붙이거나 끌어다 놓는다. 긴 변 1600px로 줄여 image 블록으로 보낸다. Claude/images/에 저장한다.
+- effort는 늘 명시해서 넘긴다(처음 값은 ~/.claude/settings.json의 effortLevel). 모델 버전은 CLI init의 모델 ID로 갱신한다.
+- 대화 보관: 화면 기록은 sessions.json에 지울 때까지 남는다. Claude가 이어 기억하는 CLI 세션 파일은 Claude Code가 기본 30일 뒤 지운다. 그 뒤 질문하면 새 세션으로 본문을 다시 보낸다(이전 문답은 Claude가 모른다).
+
+**3단계 처음 결과(같은 날, 위 내용으로 바뀜):**
+- `Sources/Reader/ClaudePanel.swift`: 리더 split의 오른쪽 inspector 칸이다. ⌘K(Command `toggleClaude`, 리더 단축키 설정에서 바꿀 수 있음), View > Show Claude, 툴바 말풍선 버튼으로 연다. 열림 상태는 모든 PDF 탭이 따른다(`readerClaudePanelOpen`). 칸이 셋이 되어 split autosave 이름을 `ReaderSplitWithClaude`로 바꿨다.
+- 머리줄: 모델(Sonnet 기본)·effort 고르기(UserDefaults `claudeModel`·`claudeEffort`, 모든 탭 공유), 새 대화(확인 창).
+- 메시지: 질문은 오른쪽 말풍선, 답은 왼쪽 본문 15pt. Markdown은 굵게·기울임·코드만 그리고 줄바꿈은 그대로 둔다. 오류·멈춤은 아이콘 한 줄로 보인다. 답이 오는 동안 맨 아래를 보고 있으면 따라 내려간다.
+- 입력: Return이면 보내고 ⇧Return이면 줄바꿈한다. 한글 조합 중의 Return은 조합을 확정한다. 답하는 동안 버튼이 ■(멈춤)으로 바뀐다. 상태 줄에는 Preparing… / Thinking… / Reading References…를 보인다.
+- claude가 없으면 설치 안내와 "Choose claude…" 버튼을 보인다. 논문 파일이 바뀌었으면 새 대화로 할지 묻는다.
+- 화면 문구는 Quillo UI에 맞춰 영어로 바꿨다(오류 문구 포함).
+- 확인: `pmcheck --claude-preview <폴더>`로 창 없이 밝은·어두운·빈 화면 PNG를 만든다.
+
 1~2단계는 UI 없이 끝나고, 3단계부터 정민이 직접 확인한다. 단계마다 커밋은 정민이 지시할 때 한다.
 
 ## 정한 것과 남은 것

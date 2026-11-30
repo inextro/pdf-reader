@@ -8,6 +8,7 @@ private extension NSToolbarItem.Identifier {
     static let palette = NSToolbarItem.Identifier("palette")
     static let pageNumber = NSToolbarItem.Identifier("pageNumber")
     static let search = NSToolbarItem.Identifier("search")
+    static let claude = NSToolbarItem.Identifier("claude")
 }
 
 /// 메뉴 항목에 실어 보내는 형광펜과 바꿀 색.
@@ -26,6 +27,8 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
     private let pdfView = ReaderPDFView()
     private var splitController: NSSplitViewController!
     private var sidebarContent: SidebarViewController!
+    private var claudePanel: ClaudePanel!
+    private var claudeItem: NSSplitViewItem!
     private let palette = PaletteView()
     private let modeButton = NSButton()
     private let eraserButton = NSButton()
@@ -55,7 +58,6 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
     let pmDocument: PMDocument
     /// 탭이 보일 때만 창이 있다. 다른 탭이 앞에 있으면 nil.
     private var window: NSWindow? { viewIfLoaded?.window }
-    private var didLayOutOnce = false
 
     init(document: PMDocument) {
         pmDocument = document
@@ -126,11 +128,10 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
     override var preferredFirstResponder: NSView? { pdfView }
 
     override func paneDidActivate() {
-        if !didLayOutOnce {
-            didLayOutOnce = true
-            applyDefaultSidebarWidth()
-        }
         syncSidebar()
+        // 서재 칸과 같은 사이드바 폭으로 맞춘다.
+        SharedSidebarWidth.apply(to: splitController)
+        syncClaudePanel()
         // 창 크기가 정해진 다음에 마지막으로 보던 페이지로 간다.
         DispatchQueue.main.async { [weak self] in
             guard let self, let index = self.pageToRestore else { return }
@@ -142,6 +143,8 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
     override func paneWillDeactivate() {
         // 분할선을 끌어 접은 것도 다른 PDF 탭이 따르게 떠날 때 상태를 남긴다.
         UserDefaults.standard.set(sidebarCollapsed, forKey: Self.sidebarCollapsedKey)
+        SharedSidebarWidth.remember(from: splitController)
+        UserDefaults.standard.set(!claudeItem.isCollapsed, forKey: ClaudeShared.panelOpenKey)
         releaseSpace()
         translateHeld = false
     }
@@ -157,15 +160,16 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
         eventMonitor = nil
         NotificationCenter.default.removeObserver(self)
+        claudePanel.stopRunning()
         pmDocument.closeFromTab()
     }
 
-    /// 왼쪽은 사이드바(목차, ⌘B로 접기), 오른쪽은 PDF.
+    /// 왼쪽은 사이드바(목차, ⌘B로 접기), 가운데는 PDF, 오른쪽은 Claude 패널(⌘K로 열기).
     private func makeSplitViewController(fileURL: URL?) -> NSSplitViewController {
         sidebarContent = SidebarViewController(pdfView: pdfView)
         let sidebar = NSSplitViewItem(sidebarWithViewController: sidebarContent)
-        sidebar.minimumThickness = 120
-        sidebar.maximumThickness = 400
+        sidebar.minimumThickness = SharedSidebarWidth.minimum
+        sidebar.maximumThickness = SharedSidebarWidth.maximum
         sidebar.canCollapse = true
 
         let mainContent = NSViewController()
@@ -173,31 +177,52 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
         let main = NSSplitViewItem(viewController: mainContent)
         main.minimumThickness = 360
 
+        claudePanel = ClaudePanel(fileURL: fileURL, displayName: pmDocument.displayName) { [weak self] in
+            self?.pdfView.document
+        }
+        // 답의 (p.N)을 누르면 그 쪽으로 간다(링크 이동처럼 Back으로 돌아올 수 있다).
+        claudePanel.onGoToPage = { [weak self] number in
+            guard let self, let page = self.pdfView.document?.page(at: number - 1) else { return }
+            self.pdfView.go(to: page)
+        }
+        claudeItem = NSSplitViewItem(inspectorWithViewController: claudePanel)
+        claudeItem.minimumThickness = 300
+        claudeItem.maximumThickness = 680
+        claudeItem.preferredThicknessFraction = 0.32
+        claudeItem.canCollapse = true
+        claudeItem.isCollapsed = !UserDefaults.standard.bool(forKey: ClaudeShared.panelOpenKey)
+
         let split = SidebarSplitViewController()
         split.addSplitViewItem(sidebar)
         split.addSplitViewItem(main)
+        split.addSplitViewItem(claudeItem)
         // 사이드바 폭과 접힘 상태를 기억한다.
         split.splitView.autosaveName = Self.sidebarAutosaveName
         return split
     }
 
-    // 기본 너비를 넓히면서 이름을 바꿨다. 예전 이름으로 저장된 좁은 너비는 쓰지 않고 한 번 새 기본값으로 연다.
-    private static let sidebarAutosaveName = "PaperMarkSidebarWidth"
-    private static let defaultSidebarWidth: CGFloat = 240
-
-    /// 저장된 사이드바 너비가 없으면(처음 열 때) 파일 이름이 덜 잘리도록 기본 너비로 연다.
-    private func applyDefaultSidebarWidth() {
-        guard UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(Self.sidebarAutosaveName)") == nil
-        else { return }
-        splitController.view.layoutSubtreeIfNeeded()
-        splitController.splitView.setPosition(Self.defaultSidebarWidth, ofDividerAt: 0)
-    }
+    // 칸이 셋(목차 | PDF | Claude)이 되어 autosave 이름을 바꿨다. 사이드바 폭은 서재와 함께 SharedSidebarWidth로 맞춘다.
+    private static let sidebarAutosaveName = "ReaderSplitWithClaude"
 
     /// 리더 사이드바를 접었는지. PDF 탭끼리는 같이 따르고, 서재 칸과는 따로다.
     static let sidebarCollapsedKey = "readerSidebarCollapsed"
 
     @objc func toggleSidebar(_ sender: Any?) {
         splitController.toggleSidebar(sender)
+    }
+
+    /// View > Show Claude(⌘K), 툴바 버튼: 오른쪽 Claude 패널을 열고 닫는다. 모든 PDF 탭이 따른다.
+    @objc func toggleClaudePanel(_ sender: Any?) {
+        let open = claudeItem.isCollapsed
+        claudeItem.animator().isCollapsed = !open
+        UserDefaults.standard.set(open, forKey: ClaudeShared.panelOpenKey)
+        if open { DispatchQueue.main.async { self.claudePanel.focusInput() } }
+    }
+
+    /// 다른 PDF 탭에서 Claude 패널을 열거나 닫았으면 이 탭도 맞춘다.
+    private func syncClaudePanel() {
+        let open = UserDefaults.standard.bool(forKey: ClaudeShared.panelOpenKey)
+        if claudeItem.isCollapsed == open { claudeItem.isCollapsed = !open }
     }
 
     /// File > Save(⌘S). 문서가 창 컨트롤러 없이 탭으로 보여서 응답자 체인에 문서가 없다.
@@ -223,6 +248,7 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
             pdfView.go(to: page)
         }
         clearSearch()
+        claudePanel.documentDidChange()
     }
 
     // MARK: 형광펜
@@ -573,6 +599,9 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
         case #selector(toggleSidebar(_:)):
             item.title = sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar"
             return true
+        case #selector(toggleClaudePanel(_:)):
+            item.title = claudeItem.isCollapsed ? "Show Claude" : "Hide Claude"
+            return true
         case #selector(findNextResult(_:)), #selector(findPreviousResult(_:)):
             return !results.isEmpty
         case #selector(goBack(_:)):
@@ -604,7 +633,7 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
     // MARK: 툴바
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.quilloSidebar, .highlightMode, .eraser, .palette, .pageNumber, .flexibleSpace, .search]
+        [.quilloSidebar, .highlightMode, .eraser, .palette, .pageNumber, .flexibleSpace, .search, .claude]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -635,6 +664,16 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.label = "Page"
             item.view = pageLabel
+            return item
+        case .claude:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "Claude"
+            item.image = PanelIcon.image(size: 16)
+            let key = ShortcutStore.shared.shortcut(for: .toggleClaude).map { " (\($0.display))" } ?? ""
+            item.toolTip = "Ask Claude about this paper" + key
+            item.target = self
+            item.action = #selector(toggleClaudePanel(_:))
+            item.isNavigational = false
             return item
         case .search:
             let item = NSSearchToolbarItem(itemIdentifier: identifier)

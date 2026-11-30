@@ -29,6 +29,38 @@ open class Pane: NSViewController {
     open func paneDidClose() {}
 }
 
+/// 서재 칸과 PDF 탭의 왼쪽 사이드바 폭. 둘이 다르면 탭을 바꿀 때 내용이 옆으로 덜컹 밀려서 하나로 맞춘다.
+/// 칸을 떠날 때 지금 폭을 남기고, 칸을 고를 때 그 폭으로 맞춘다(접혀 있으면 건드리지 않는다).
+@MainActor
+public enum SharedSidebarWidth {
+    private static let key = "QuilloSidebarWidth"
+    public static let minimum: CGFloat = 160, maximum: CGFloat = 400, defaultWidth: CGFloat = 200
+
+    public static var width: CGFloat {
+        get {
+            let stored = UserDefaults.standard.double(forKey: key)
+            return stored > 0 ? min(max(CGFloat(stored), minimum), maximum) : defaultWidth
+        }
+        set { UserDefaults.standard.set(Double(newValue), forKey: key) }
+    }
+
+    /// 칸을 떠날 때: 첫 칸(사이드바)의 지금 폭을 남긴다.
+    public static func remember(from split: NSSplitViewController) {
+        guard let item = split.splitViewItems.first, !item.isCollapsed else { return }
+        let w = item.viewController.view.frame.width
+        if w >= minimum - 1 { width = w }
+    }
+
+    /// 칸을 고를 때: 남긴 폭으로 맞춘다.
+    public static func apply(to split: NSSplitViewController) {
+        guard let item = split.splitViewItems.first, !item.isCollapsed else { return }
+        split.view.layoutSubtreeIfNeeded()
+        if abs(item.viewController.view.frame.width - width) > 0.5 {
+            split.splitView.setPosition(width, ofDividerAt: 0)
+        }
+    }
+}
+
 /// Quillo의 창. 탭 막대 맨 앞에 서재 칸이 고정되고 그 뒤로 PDF 탭이 붙는다.
 /// macOS 기본 탭은 탭마다 창이 따로라서 서재가 논문 탭처럼 보이고 사이드바 상태도 탭끼리 묶였다. 그래서 탭 막대를 직접 그린다.
 @MainActor

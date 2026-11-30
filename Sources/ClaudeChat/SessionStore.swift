@@ -12,6 +12,12 @@ public struct ChatMessage: Codable, Equatable, Sendable {
     public var stopped: Bool
     /// 답 대신 보인 오류 문구.
     public var error: String?
+    /// 질문에 붙인 사진 파일 이름(Claude 폴더의 images/ 아래).
+    public var images: [String]?
+    /// 답에 걸린 시간(초). "Worked for 12s"로 보인다.
+    public var duration: Double?
+    /// 답한 모델 ID(예: claude-sonnet-5-5).
+    public var model: String?
 
     public struct Selection: Codable, Equatable, Sendable {
         public var page: Int
@@ -20,13 +26,16 @@ public struct ChatMessage: Codable, Equatable, Sendable {
     }
 
     public init(role: Role, text: String, date: Date = Date(), selection: Selection? = nil,
-                stopped: Bool = false, error: String? = nil) {
+                stopped: Bool = false, error: String? = nil, duration: Double? = nil,
+                model: String? = nil) {
         self.role = role
         self.text = text
         self.date = date
         self.selection = selection
         self.stopped = stopped
         self.error = error
+        self.duration = duration
+        self.model = model
     }
 }
 

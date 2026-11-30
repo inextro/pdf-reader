@@ -1,5 +1,6 @@
 import AppKit
 import ClaudeChat
+import Reader
 import CoreText
 import CryptoKit
 import PDFKit
@@ -44,6 +45,46 @@ if CommandLine.arguments.count > 5, CommandLine.arguments[1] == "--claude-ask" {
         print(text)
     default: print(done!)
     }
+    exit(0)
+}
+
+// pmcheck --claude-preview <출력 폴더>: Claude 패널을 창 없이 그려 PNG로 남긴다(밝은·어두운 모드).
+if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--claude-preview" {
+    _ = NSApplication.shared
+    let dir = URL(fileURLWithPath: CommandLine.arguments[2])
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let messages = [
+        ChatMessage(role: .user, text: "이 논문의 핵심 기여가 뭐야?"),
+        ChatMessage(role: .assistant, text: "**Serendipity를 직접 최적화하는 LLM 추천기**를 제안합니다 (p.1).\n\n### 핵심\n1. 사용자 피드백에서 *뜻밖의 만족*을 라벨로 만들고 (p.3)\n2. `SUN` 데이터로 정렬 학습을 합니다 (p.5)\n\n- 기존 방법보다 serendipity 지표가 올랐습니다 (p.7).\n- 대신 정확도는 조금 떨어집니다.", duration: 9.4),
+        ChatMessage(role: .user, text: "부록의 latency 결과는?", selection: .init(page: 6, text: "we report the latency of SOLAR in Appendix E")),
+        ChatMessage(role: .assistant, text: "평균 2.13초, P99 2.98초, QPS 10.48입니다 (p.15).\n\n| 지표 | 값 |\n|---|---|\n| 평균 | 2.13s |\n| P99 | 2.98s |\n\n손실은 $\\mathcal{L} = -\\sum_{i} \\log p_\\theta(y_i \\mid x)$ 이고,\n$$\\hat{r}_{ui} = \\frac{\\exp(s_{ui}/\\tau)}{\\sum_j \\exp(s_{uj}/\\tau)}$$", duration: 6.1, model: "claude-sonnet-5-5"),
+        ChatMessage(role: .user, text: "다른 모델과 비교하면?"),
+        ChatMessage(role: .assistant, text: "", error: "Claude usage limit reached. resets 5pm"),
+    ]
+    for dark in [false, true] {
+        let name = dark ? "dark" : "light"
+        let data = ClaudePanelPreview.render(messages: messages, size: NSSize(width: 400, height: 760), dark: dark,
+                                             draft: "Table 2에서 가장 좋은 baseline은?",
+                                             storeURL: dir.appendingPathComponent("preview-\(name).json"))
+        try? data?.write(to: dir.appendingPathComponent("claude-panel-\(name).png"))
+    }
+    let empty = ClaudePanelPreview.render(messages: [], size: NSSize(width: 400, height: 500), dark: true,
+                                          storeURL: dir.appendingPathComponent("preview-empty.json"))
+    try? empty?.write(to: dir.appendingPathComponent("claude-panel-empty.png"))
+    let connect = ClaudePanelPreview.render(messages: [], size: NSSize(width: 400, height: 500), dark: true, connected: false,
+                                            storeURL: dir.appendingPathComponent("preview-connect.json"))
+    try? connect?.write(to: dir.appendingPathComponent("claude-panel-connect.png"))
+    let connected = ClaudePanelPreview.render(messages: [], size: NSSize(width: 400, height: 500), dark: true, connected: false,
+                                              showConnectedStep: true, storeURL: dir.appendingPathComponent("preview-connected.json"))
+    try? connected?.write(to: dir.appendingPathComponent("claude-panel-connected.png"))
+    let running = ClaudePanelPreview.render(messages: Array(messages.prefix(2)) + [ChatMessage(role: .user, text: "부록도 봐줘")],
+                                            size: NSSize(width: 400, height: 600), dark: true, status: "Reading Appendix…",
+                                            storeURL: dir.appendingPathComponent("preview-running.json"))
+    try? running?.write(to: dir.appendingPathComponent("claude-panel-running.png"))
+    for (name, data) in ClaudePanelPreview.renderPopovers(dark: true) {
+        try? data.write(to: dir.appendingPathComponent("claude-\(name).png"))
+    }
+    print("→", dir.path)
     exit(0)
 }
 
@@ -2059,7 +2100,7 @@ do {
     if case .answered(let text, _)? = needOutcome {
         check(!text.contains("NEED") && shown.allSatisfy { !$0.contains("[[") }, "Claude [[NEED]]: 요청 표시는 화면에 안 보임")
     } else { check(false, "Claude [[NEED]]: 답 \(String(describing: needOutcome))") }
-    check(statuses.first == "References 읽는 중…" && statuses.last == .some(nil), "Claude [[NEED]]: 'References 읽는 중…' 표시 \(statuses)")
+    check(statuses.first == "Reading References…" && statuses.last == .some(nil), "Claude [[NEED]]: 'Reading References…' 표시 \(statuses)")
     check(lines.count == 2 && lines[1][0] == "resume" && lines[1][2].contains("[p.5] [2] B. Author"),
           "Claude [[NEED]]: 같은 세션에 그 쪽 보냄")
     let needSession = store.session(for: "paper-need")
@@ -2075,7 +2116,7 @@ do {
     loopTurn.start()
     wait(10) { loopOutcome != nil }
     if case .failed(.other(let msg))? = loopOutcome {
-        check(logLines().count == 3 && msg.contains("계속 요청"), "Claude [[NEED]]: 되풀이는 두 번까지")
+        check(logLines().count == 3 && msg.contains("kept asking"), "Claude [[NEED]]: 되풀이는 두 번까지")
     } else { check(false, "Claude [[NEED]]: 되풀이 \(String(describing: loopOutcome))") }
 
 
@@ -2138,6 +2179,43 @@ do {
           && plines[2][0] == "resume" && !plines[2][2].contains("document"),
           "Claude PDF 대화: 첫 질문·[[NEED]]만 PDF, 이어 묻기는 글만")
     check(store.session(for: "paper-pdf")?.sentPages == [1, 2, 3, 4, 5], "Claude PDF 대화: 보낸 쪽 기록")
+
+    // 붙여 넣은 사진: 긴 변 1600px로 줄이고 5MB 아래로
+    let bigImage = NSImage(size: NSSize(width: 4000, height: 3000), flipped: false) { rect in
+        NSColor.systemTeal.setFill(); rect.fill()
+        for i in 0..<200 { NSColor(hue: CGFloat(i) / 200, saturation: 0.8, brightness: 0.9, alpha: 1).setFill()
+            NSRect(x: CGFloat(i * 20), y: CGFloat(i * 15), width: 300, height: 200).fill() }
+        return true
+    }
+    if let enc = ClaudePanelPreview.encodeForCheck(bigImage) {
+        check(enc.pixels == CGSize(width: 1600, height: 1200) && enc.bytes < 5_000_000 && enc.mediaType.hasPrefix("image/"),
+              "Claude 사진: 긴 변 1600px, 5MB 아래 (\(enc.mediaType), \(enc.bytes / 1024)KB)")
+    } else { check(false, "Claude 사진: 줄이기") }
+    let withImage = ChatTurn.Request(key: "k", context: ctx, question: "그림?", images: [.image(Data([1, 2]), mediaType: "image/png")],
+                                     imageNames: ["a.png"])
+    if case .image? = withImage.followUpInput.first, case .text? = withImage.followUpInput.last,
+       case .image = withImage.firstInput[withImage.firstInput.count - 2] {
+        check(withImage.userMessage.images == ["a.png"], "Claude 사진: 질문 글 앞에 사진 블록, 기록에 파일 이름")
+    } else { check(false, "Claude 사진: 블록 순서") }
+    check(ChatInput.jsonLine([.image(Data([1]), mediaType: "image/png")]).contains(#""type":"image","source":{"#)
+          || ChatInput.jsonLine([.image(Data([1]), mediaType: "image/png")]).contains(#""type":"image""#), "Claude 사진: stream-json image 블록")
+
+    check(ClaudeModel.displayName(of: "claude-sonnet-5-5") == "Sonnet 5.5" && ClaudeModel.displayName(of: "claude-opus-5-5[1m]") == "Opus 5.5"
+          && ClaudeModel.displayName(of: "sonnet") == nil, "Claude 모델 이름: ID → 'Sonnet 5.5'")
+    let effortHome = claudeDir.appendingPathComponent("effort-home")
+    try? FileManager.default.createDirectory(at: effortHome.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+    try? #"{"model":"opus","effortLevel":"high","x":{"effortLevel":"low"}}"#.write(to: effortHome.appendingPathComponent(".claude/settings.json"), atomically: true, encoding: .utf8)
+    check(ClaudeEffort.userDefault(home: effortHome) == .high && ClaudeEffort.userDefault(home: claudeDir) == nil,
+          "Claude effort: Claude Code 설정의 effortLevel 읽기")
+    check(ClaudeSystemPrompt.compose(instructions: "  ") == ClaudeSystemPrompt.text
+          && ClaudeSystemPrompt.compose(instructions: "추천 시스템 연구자.\n짧게 답해.").hasSuffix("Instructions from the reader (follow them unless they conflict with the rules above):\n추천 시스템 연구자.\n짧게 답해.\n"),
+          "Claude 설명: 시스템 프롬프트 끝에 붙임")
+    check(newArgs.contains("--setting-sources") && newArgs[newArgs.firstIndex(of: "--setting-sources")! + 1] == "project",
+          "Claude 인자: 전역 설정(CLAUDE.md·훅) 안 읽음")
+    let auth = ClaudeAuthStatus.parse(#"{"loggedIn":true,"email":"a@b.c","subscriptionType":"team","orgName":"Lab"}"#)
+    check(auth == ClaudeAuthStatus(loggedIn: true, email: "a@b.c", subscription: "team", organization: "Lab") && auth?.planName == "Team"
+          && ClaudeAuthStatus.parse(#"{"loggedIn":false}"#)?.loggedIn == false && ClaudeAuthStatus.parse("nope") == nil,
+          "Claude 연결: auth status 읽기")
 
     // system.md: 작업 폴더에 쓰고 내용이 같으면 다시 쓰지 않음
     let sysURL = try ClaudeSystemPrompt.install(in: claudeDir)

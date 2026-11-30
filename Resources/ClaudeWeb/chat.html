@@ -1,0 +1,196 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- 리더 Claude 패널의 대화 목록. Swift(ClaudePanel)가 render(state)·stream(text)를 부른다.
+     Markdown은 marked, 수식($…$, $$…$$, \(…\), \[…\])은 KaTeX로 그린다. 둘 다 앱 안의 파일이라 네트워크를 쓰지 않는다. -->
+<link rel="stylesheet" href="katex.min.css">
+<script src="katex.min.js"></script>
+<script src="marked.min.js"></script>
+<style>
+:root {
+  --text: #1d1d1f; --muted: rgba(0,0,0,.45); --faint: rgba(0,0,0,.32);
+  --card: rgba(0,0,0,.045); --card-line: rgba(0,0,0,.10); --code: rgba(0,0,0,.05);
+  --link: #0a66d8; --warn: #c76a00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #ececec; --muted: rgba(255,255,255,.5); --faint: rgba(255,255,255,.35);
+    --card: rgba(255,255,255,.07); --card-line: rgba(255,255,255,.12); --code: rgba(255,255,255,.07);
+    --link: #6cb2ff; --warn: #f0a040;
+  }
+}
+html, body { margin: 0; padding: 0; background: transparent; }
+body {
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  color: var(--text); padding: 12px 18px 16px; -webkit-user-select: text; overflow-wrap: anywhere;
+}
+.turn { margin: 0 0 18px; }
+.user { display: flex; flex-direction: column; align-items: flex-end; }
+.user .card {
+  max-width: 85%; background: var(--card); border: 1px solid var(--card-line); border-radius: 12px;
+  padding: 8px 13px; white-space: pre-wrap;
+}
+.user .quote { color: var(--muted); font-size: 13px; margin-bottom: 5px; display: -webkit-box;
+  -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.user .images { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-bottom: 6px; }
+.user .images img { max-width: 120px; max-height: 90px; border-radius: 8px; border: 1px solid var(--card-line); }
+.meta { color: var(--faint); font-size: 12px; margin: 0 0 4px; }
+.answer > :first-child { margin-top: 0; }
+.answer > :last-child { margin-bottom: 0; }
+.answer p { margin: 0 0 .7em; }
+.answer h1, .answer h2, .answer h3, .answer h4 { font-weight: 600; margin: 1em 0 .4em; line-height: 1.3; }
+.answer h1 { font-size: 18px; } .answer h2 { font-size: 16.5px; } .answer h3, .answer h4 { font-size: 15.5px; }
+.answer ul, .answer ol { margin: 0 0 .7em; padding-left: 1.4em; }
+.answer li { margin: .15em 0; }
+.answer code { font: 13.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code);
+  padding: .1em .3em; border-radius: 4px; }
+.answer pre { background: var(--code); border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
+.answer pre code { background: none; padding: 0; }
+.answer blockquote { margin: 0 0 .7em; padding-left: 10px; border-left: 3px solid var(--card-line); color: var(--muted); }
+.answer table { border-collapse: collapse; margin: 0 0 .8em; font-size: 14px; display: block; overflow-x: auto; }
+.answer th, .answer td { border: 1px solid var(--card-line); padding: 4px 8px; text-align: left; }
+.answer th { background: var(--card); font-weight: 600; }
+.answer .katex-display { margin: .6em 0; overflow-x: auto; overflow-y: hidden; }
+.answer a { color: var(--link); text-decoration: none; }
+.answer a.page { white-space: nowrap; }
+.answer a:hover { text-decoration: underline; }
+.footer { display: flex; align-items: center; gap: 10px; margin-top: 6px; color: var(--faint); font-size: 12px; }
+.footer button { all: unset; cursor: default; color: var(--faint); font-size: 12px; }
+.footer button:hover { color: var(--muted); }
+.note { color: var(--muted); font-size: 14px; margin-top: 4px; }
+.note.error::before { content: "⚠︎ "; color: var(--warn); }
+</style>
+</head>
+<body>
+<div id="list"></div>
+<script>
+"use strict";
+const list = document.getElementById("list");
+const post = (msg) => window.webkit?.messageHandlers?.quillo?.postMessage(msg);
+
+// Claude가 보낸 HTML은 그리지 않고 글자로 보인다.
+const escapeHTML = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+marked.use({ gfm: true, breaks: false, renderer: { html: (html) => escapeHTML(typeof html === "string" ? html : html.text) } });
+
+// 코드 밖의 수식을 자리표로 바꿔 두고 Markdown을 그린 뒤 KaTeX로 채운다(Markdown이 \ 나 _ 를 건드리지 않게).
+function renderMarkdown(text) {
+  const math = [];
+  const keep = (tex, display) => { math.push({ tex, display }); return `\uE000M${math.length - 1}\uE001`; };
+  const parts = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g);
+  const protectedText = parts.map((part, i) => {
+    if (i % 2 === 1) return part; // 코드
+    return part
+      .replace(/\$\$([\s\S]+?)\$\$/g, (_, t) => keep(t, true))
+      .replace(/\\\[([\s\S]+?)\\\]/g, (_, t) => keep(t, true))
+      .replace(/\\\(([\s\S]+?)\\\)/g, (_, t) => keep(t, false))
+      // $…$: 여는 $ 뒤와 닫는 $ 앞은 빈칸이 아니고, 닫는 $ 뒤에 숫자가 오지 않는다($5 and $10 같은 돈 표기를 피한다).
+      .replace(/(^|[^\\$])\$(?!\s)([^\n$]+?)(?<!\s)\$(?!\d)/g, (_, pre, t) => pre + keep(t, false));
+  }).join("");
+  let html = marked.parse(protectedText);
+  html = html.replace(/\uE000M(\d+)\uE001/g, (_, i) => {
+    const m = math[+i];
+    try { return katex.renderToString(m.tex, { displayMode: m.display, throwOnError: false, output: "html" }); }
+    catch (e) { return escapeHTML(m.display ? `$$${m.tex}$$` : `$${m.tex}$`); }
+  });
+  return html;
+}
+
+// 답의 (p.12), (p.3–4) 같은 쪽 표기를 누르면 그 쪽으로 간다.
+function linkPages(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => n.parentElement.closest(".katex, code, pre, a") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  const re = /\bpp?\.\s?(\d{1,4})(?:\s?[–-]\s?\d{1,4})?/g;
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    if (!re.test(text)) continue;
+    re.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      frag.append(text.slice(last, m.index));
+      const a = document.createElement("a");
+      a.className = "page"; a.href = `quillo-page:${m[1]}`; a.textContent = m[0];
+      frag.append(a);
+      last = m.index + m[0].length;
+    }
+    frag.append(text.slice(last));
+    node.replaceWith(frag);
+  }
+}
+
+function answerElement(text) {
+  const div = document.createElement("div");
+  div.className = "answer";
+  div.innerHTML = renderMarkdown(text);
+  linkPages(div);
+  return div;
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function userTurn(m) {
+  const turn = el("div", "turn user");
+  if (m.images?.length) {
+    const box = el("div", "images");
+    for (const src of m.images) { const img = el("img"); img.src = src; box.append(img); }
+    turn.append(box);
+  }
+  const card = el("div", "card");
+  if (m.selection) card.append(el("div", "quote", `p.${m.selection.page}  “${m.selection.text}”`));
+  card.append(document.createTextNode(m.text));
+  turn.append(card);
+  return turn;
+}
+
+function assistantTurn(m) {
+  const turn = el("div", "turn");
+  if (m.worked) turn.append(el("div", "meta", m.worked));
+  if (m.text) turn.append(answerElement(m.text));
+  if (m.error) turn.append(el("div", "note error", m.error));
+  else if (m.stopped) turn.append(el("div", "note", "Stopped"));
+  else if (m.text) {
+    const footer = el("div", "footer");
+    const copy = el("button", null, "Copy");
+    copy.onclick = () => { post({ type: "copy", text: m.text }); copy.textContent = "Copied"; setTimeout(() => copy.textContent = "Copy", 1200); };
+    footer.append(copy, el("span", null, m.footer || ""));
+    turn.append(footer);
+  }
+  return turn;
+}
+
+const nearBottom = () => window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
+const toBottom = () => window.scrollTo(0, document.body.scrollHeight);
+let streamingTurn = null;
+
+// 전체를 다시 그린다. state = { messages: [...] }
+window.render = (state) => {
+  list.replaceChildren(...state.messages.map((m) => m.role === "user" ? userTurn(m) : assistantTurn(m)));
+  streamingTurn = null;
+  toBottom();
+};
+
+// 답이 오는 동안 마지막 답을 갈아 끼운다. 맨 아래를 보고 있을 때만 따라 내려간다.
+window.stream = (text) => {
+  const follow = nearBottom();
+  const turn = el("div", "turn");
+  turn.append(answerElement(text));
+  if (streamingTurn) streamingTurn.replaceWith(turn); else list.append(turn);
+  streamingTurn = turn;
+  if (follow) toBottom();
+};
+
+window.appendUser = (m) => { list.append(userTurn(m)); toBottom(); };
+
+post({ type: "ready" });
+</script>
+</body>
+</html>

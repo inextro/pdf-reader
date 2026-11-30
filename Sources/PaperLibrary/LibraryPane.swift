@@ -26,8 +26,8 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
         title = "Quillo"
 
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: Self.controller(for: sidebar))
-        sidebarItem.minimumThickness = 160
-        sidebarItem.maximumThickness = 360
+        sidebarItem.minimumThickness = SharedSidebarWidth.minimum
+        sidebarItem.maximumThickness = SharedSidebarWidth.maximum
         split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(NSSplitViewItem(viewController: Self.controller(for: libraryView)))
         // 오른쪽 정보 패널. 툴바 버튼이나 View > Show Inspector(⌥⌘I)로 접고 편다.
@@ -118,6 +118,17 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
     override var preferredFirstResponder: NSView? { libraryView.tableView }
 
     /// 서재 사이드바는 PDF 탭의 사이드바와 따로 접고 편다(분할 뷰가 상태를 기억한다).
+    // PDF 탭과 사이드바 폭을 맞춘다(탭을 바꿀 때 덜컹거리지 않게).
+    override func paneDidActivate() {
+        super.paneDidActivate()
+        SharedSidebarWidth.apply(to: split)
+    }
+
+    override func paneWillDeactivate() {
+        super.paneWillDeactivate()
+        SharedSidebarWidth.remember(from: split)
+    }
+
     @objc func toggleSidebar(_ sender: Any?) { split.toggleSidebar(sender) }
     @objc func toggleInspector(_ sender: Any?) { split.toggleInspector(sender) }
 

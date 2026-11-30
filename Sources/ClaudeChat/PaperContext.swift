@@ -8,6 +8,8 @@ public enum ChatContent: Equatable, Sendable {
     case text(String)
     /// PDF 파일(쪽마다 글자와 쪽 이미지가 함께 넘어가 표·그림·수식도 읽힌다).
     case pdf(Data)
+    /// 사진(image/png, image/jpeg 등).
+    case image(Data, mediaType: String)
 }
 
 /// `--input-format stream-json`으로 넘길 사용자 메시지 한 줄.
@@ -19,6 +21,9 @@ public enum ChatInput {
             case .pdf(let data): ["type": "document",
                                   "source": ["type": "base64", "media_type": "application/pdf",
                                              "data": data.base64EncodedString()]]
+            case .image(let data, let mediaType): ["type": "image",
+                                                   "source": ["type": "base64", "media_type": mediaType,
+                                                              "data": data.base64EncodedString()]]
             }
         }
         let message: [String: Any] = ["type": "user", "message": ["role": "user", "content": blocks]]
