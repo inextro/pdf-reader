@@ -2241,6 +2241,91 @@ do {
               "Claude 보관: 30일 넘게 안 쓴 대화·사진만 지움")
     } catch { check(false, "Claude 보관: \(error)") }
 
+    // 파일 경로로 찾던 대화를 서재 항목 키로 옮긴다(새 키에 이미 있으면 건드리지 않음)
+    do {
+        let rstore = ChatSessionStore(url: claudeDir.appendingPathComponent("rename/sessions.json"))
+        try rstore.set(ChatSession(contextHash: "p", messages: [ChatMessage(role: .user, text: "옛 경로")]), for: "/old/paper.pdf")
+        try rstore.set(ChatSession(contextHash: "q", messages: [ChatMessage(role: .user, text: "이미 있음")]), for: "item:B")
+        let moved = rstore.rename("/old/paper.pdf", to: "item:A")
+        let blocked = rstore.rename("item:A", to: "item:B")
+        let reread = ChatSessionStore(url: rstore.url)
+        check(moved && !blocked && reread.session(for: "/old/paper.pdf") == nil
+              && reread.session(for: "item:A")?.messages.first?.text == "옛 경로"
+              && reread.session(for: "item:B")?.messages.first?.text == "이미 있음",
+              "Claude 대화 키: 경로 → 서재 항목으로 옮기기")
+    } catch { check(false, "Claude 대화 키: \(error)") }
+
+    // 논문을 옮겨도 대화가 이어진다(임시 서재·workspace에서. 실제 서재는 건드리지 않는다)
+    do {
+        let fm = FileManager.default
+        let mvDir = claudeDir.appendingPathComponent("move")
+        try? fm.removeItem(at: mvDir)
+        var root = mvDir.appendingPathComponent("workspace")
+        try fm.createDirectory(at: root.appendingPathComponent("X"), withIntermediateDirectories: true)
+        makeSamplePDF(at: root.appendingPathComponent("X/paper.pdf"))
+        let lib = try Library(url: mvDir.appendingPathComponent("lib.sqlite"))
+        let x = try lib.insertCollection(name: "X", parent: nil)
+        let y = try lib.insertCollection(name: "Y", parent: nil)
+        var m = PaperMetadata()
+        m.title = "Moving paper"
+        let id = try lib.add(m, citationKey: "mv", collectionID: x)
+        try lib.addAttachment("X/paper.pdf", to: id)
+        var ws = Workspace(library: lib, root: root)
+        _ = try ws.reconcile(createMissingFolders: true)
+        let itemKey = try lib.item(id)!.key
+        let mstore = ChatSessionStore(url: mvDir.appendingPathComponent("sessions.json"))
+        // 예전 방식(파일 경로 키)으로 남아 있던 대화
+        let oldPath = root.appendingPathComponent("X/paper.pdf").path
+        let sid = "move-session-1"
+        var old = ChatSession(sessionID: sid, contextHash: "h",
+                              messages: [ChatMessage(role: .user, text: "처음 질문"), ChatMessage(role: .assistant, text: "처음 답")])
+        old.sentPages = [1, 2]
+        try mstore.set(old, for: oldPath)
+        func keyFor(_ url: URL) throws -> String {
+            ChatKey.resolve(path: url.path, itemKey: Library.entry(forPDF: url, in: try lib.items(), folder: root)?.key, store: mstore)
+        }
+        let k1 = try keyFor(URL(fileURLWithPath: oldPath))
+        // 1) Quillo에서 다른 컬렉션으로 옮기기
+        try ws.perform(try ws.planMove([id], viewing: x, to: y)) { _ in .skip }
+        let k2 = try keyFor(root.appendingPathComponent("Y/paper.pdf"))
+        // 2) Finder에서 컬렉션 폴더 이름 바꾸기
+        try fm.moveItem(at: root.appendingPathComponent("Y"), to: root.appendingPathComponent("Z"))
+        _ = try ws.reconcile()
+        let k3 = try keyFor(root.appendingPathComponent("Z/paper.pdf"))
+        // 3) workspace 폴더를 통째로 다른 곳으로 옮기고 다시 지정
+        let newRoot = mvDir.appendingPathComponent("moved-workspace")
+        try fm.moveItem(at: root, to: newRoot)
+        root = newRoot
+        ws = Workspace(library: lib, root: root)
+        _ = try ws.reconcile()
+        let finalURL = root.appendingPathComponent("Z/paper.pdf")
+        let k4 = try keyFor(finalURL)
+        check(k1 == "item:" + itemKey && [k2, k3, k4].allSatisfy { $0 == k1 } && mstore.session(for: oldPath) == nil
+              && mstore.session(for: k1)?.messages.count == 2,
+              "Claude 대화: 컬렉션 옮기기·폴더 이름 바꾸기·workspace 옮기기에도 같은 대화 (\(k1), \(k4))")
+        // 서재에 없는 PDF는 경로로
+        let stray = mvDir.appendingPathComponent("stray.pdf")
+        makeSamplePDF(at: stray)
+        check(try keyFor(stray) == stray.path, "Claude 대화: 서재 밖 PDF는 경로로 찾음")
+        // 4) 옮긴 뒤 질문하면 같은 세션을 이어 묻는다(가짜 claude)
+        try? fm.removeItem(at: log)
+        try (sid + "\n").write(to: known, atomically: true, encoding: .utf8)
+        let movedContext = PaperContext.from(document: PDFDocument(url: finalURL)!, meta: .init(title: "Moving paper"))
+        var moved: ChatTurn.Outcome?
+        let turn = ChatTurn(request: .init(key: k4, context: movedContext, question: "옮긴 뒤 질문"),
+                            environment: .init(executable: fake, workingDirectory: turnEnv.workingDirectory,
+                                               processEnvironment: env("ok"), firstOutputTimeout: 5, stallTimeout: 5),
+                            store: mstore, onText: { _ in }, onDone: { moved = $0 })
+        turn.start()
+        wait(10) { moved != nil }
+        let mlines = logLines()
+        if case .answered? = moved {
+            check(mlines.count == 1 && mlines[0][0] == "resume" && mlines[0][1] == sid
+                  && mstore.session(for: k4)?.messages.map(\.text).prefix(2) == ["처음 질문", "처음 답"],
+                  "Claude 대화: 옮긴 논문에서 이어 묻기(같은 세션 resume)")
+        } else { check(false, "Claude 대화: 옮긴 뒤 질문 \(String(describing: moved))") }
+    } catch { check(false, "Claude 대화 옮기기: \(error)") }
+
     // system.md: 작업 폴더에 쓰고 내용이 같으면 다시 쓰지 않음
     let sysURL = try ClaudeSystemPrompt.install(in: claudeDir)
     let before = try FileManager.default.attributesOfItem(atPath: sysURL.path)[.modificationDate] as? Date

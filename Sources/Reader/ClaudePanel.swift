@@ -2,6 +2,25 @@ import AppKit
 import ClaudeChat
 import PDFKit
 
+/// 서재 앱이 알려 주는 논문 정보. 대화를 파일 경로 대신 서재 항목으로 찾고(옮기거나 이름이 바뀌어도 이어짐),
+/// Claude에게 넘길 제목·저자·학회·연도를 서재 정보로 채운다.
+public struct ClaudePaperInfo {
+    public var key: String
+    public var title: String?
+    public var authors: String?
+    public var venue: String?
+    public var year: String?
+    public init(key: String, title: String? = nil, authors: String? = nil, venue: String? = nil, year: String? = nil) {
+        self.key = key; self.title = title; self.authors = authors; self.venue = venue; self.year = year
+    }
+}
+
+@MainActor
+public enum ClaudeIntegration {
+    /// PDF 파일 → 서재 항목. 서재에 없는 PDF면 nil(그때는 파일 경로로 찾는다).
+    public static var paperInfo: ((URL) -> ClaudePaperInfo?)?
+}
+
 /// 리더 탭들이 함께 쓰는 Claude 설정과 대화 저장소.
 enum ClaudeShared {
     /// 대화 저장소.
@@ -133,7 +152,9 @@ private let inputFill = dynamic(light: .white, dark: NSColor(white: 1, alpha: 0.
 /// 리더 오른쪽 칸: 이 논문에 대해 Claude와 대화한다. 탭(=논문)마다 하나씩 있다.
 /// 모양은 Claude 대화창을 따른다: 답은 말풍선 없이 본문으로, 질문은 오른쪽 카드로, 아래에 큰 입력 상자.
 final class ClaudePanel: NSViewController {
-    private let fileURL: URL?
+    /// 지금 파일 위치(탭을 연 뒤 옮겨질 수 있어 그때그때 묻는다).
+    private let fileURLProvider: () -> URL?
+    private var fileURL: URL? { fileURLProvider() }
     private let displayName: String
     /// 지금 보이는 PDF(파일이 없을 때만 쓴다).
     private let currentPDF: () -> PDFDocument?
@@ -170,12 +191,25 @@ final class ClaudePanel: NSViewController {
     private var startedAt = Date()
     private var timer: Timer?
 
-    private var key: String { fileURL?.path ?? "untitled:\(displayName)" }
+    /// 대화 키: 서재 논문이면 "item:<서재 항목 key>", 아니면 파일 경로. 경로로 저장된 옛 대화는 처음 볼 때 옮긴다.
+    private var key: String {
+        if let cachedKey { return cachedKey }
+        let k = resolveKey()
+        cachedKey = k
+        return k
+    }
+    /// 대화를 다시 그리거나 보낼 때 새로 찾는다(그사이 파일이 옮겨졌거나 서재에 들어왔을 수 있다).
+    private var cachedKey: String?
+
+    private func resolveKey() -> String {
+        guard let url = fileURL else { return "untitled:\(displayName)" }
+        return ChatKey.resolve(path: url.path, itemKey: ClaudeIntegration.paperInfo?(url)?.key, store: store)
+    }
     private let store: ChatSessionStore
 
-    init(fileURL: URL?, displayName: String, store: ChatSessionStore = ClaudeShared.store,
+    init(fileURL: @escaping () -> URL?, displayName: String, store: ChatSessionStore = ClaudeShared.store,
          currentPDF: @escaping () -> PDFDocument?) {
-        self.fileURL = fileURL
+        self.fileURLProvider = fileURL
         self.displayName = displayName
         self.store = store
         self.currentPDF = currentPDF
@@ -643,6 +677,7 @@ final class ClaudePanel: NSViewController {
     }
 
     private func reloadMessages() {
+        cachedKey = nil
         ClaudeShared.pruneIfNeeded(store)
         let messages = store.session(for: key)?.messages ?? []
         conversation.render(messages.map(webMessage))
@@ -685,6 +720,7 @@ final class ClaudePanel: NSViewController {
     private func send() {
         let question = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard ClaudeShared.connected, !question.isEmpty, turn == nil, !preparing else { return }
+        cachedKey = nil
         // 오래 켜 둔 동안 30일이 지났으면 먼저 지우고 새 대화로 시작한다.
         let before = store.session(for: key) != nil
         ClaudeShared.pruneIfNeeded(store)
@@ -791,11 +827,15 @@ final class ClaudePanel: NSViewController {
         if let context { return completion(context) }
         let url = fileURL, name = displayName
         let fallback = url == nil ? currentPDF() : nil
+        // 서재 논문이면 서재의 제목·저자·학회·연도를 쓴다.
+        let info = url.flatMap { ClaudeIntegration.paperInfo?($0) }
         DispatchQueue.global(qos: .userInitiated).async {
             let document = url.flatMap(PDFDocument.init(url:)) ?? fallback
-            let title = (document?.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)
-                .flatMap { $0.trimmingCharacters(in: .whitespaces).count > 8 ? $0 : nil } ?? name
-            let context = document.map { PaperContext.from(document: $0, meta: .init(title: title)) }
+            let pdfTitle = (document?.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)
+                .flatMap { $0.trimmingCharacters(in: .whitespaces).count > 8 ? $0 : nil }
+            let meta = PaperContext.Meta(title: info?.title ?? pdfTitle ?? name, authors: info?.authors,
+                                         venue: info?.venue, year: info?.year)
+            let context = document.map { PaperContext.from(document: $0, meta: meta) }
             DispatchQueue.main.async { [weak self] in
                 self?.context = context
                 completion(context)
@@ -1025,7 +1065,7 @@ public enum ClaudePanelPreview {
         ClaudeShared.connected = connected
         ClaudeShared.account = ClaudeAuthStatus(loggedIn: true, email: "me@example.com", subscription: "team")
         defer { ClaudeShared.connected = wasConnected }
-        let panel = ClaudePanel(fileURL: fileURL, displayName: "paper", store: store) { nil }
+        let panel = ClaudePanel(fileURL: { fileURL }, displayName: "paper", store: store) { nil }
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

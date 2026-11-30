@@ -209,6 +209,16 @@ public final class Library {
         return target[base.count...].joined(separator: "/")
     }
 
+    /// 이 PDF 파일이 첫 첨부인 서재 항목. 리더 Claude 패널이 대화를 서재 항목으로 찾을 때 쓴다(파일을 옮겨도 같은 항목).
+    public static func entry(forPDF url: URL, in items: [LibraryEntry], folder: URL?) -> LibraryEntry? {
+        let target = url.standardizedFileURL.path
+        return items.first { item in
+            guard let path = item.attachments.first else { return false }
+            let pdf = path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.map { resolve(path, in: $0) }
+            return pdf?.standardizedFileURL.path == target
+        }
+    }
+
     public static func resolve(_ path: String, in folder: URL) -> URL {
         path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.appendingPathComponent(path)
     }

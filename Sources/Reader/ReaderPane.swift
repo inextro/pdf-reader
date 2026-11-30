@@ -177,7 +177,8 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
         let main = NSSplitViewItem(viewController: mainContent)
         main.minimumThickness = 360
 
-        claudePanel = ClaudePanel(fileURL: fileURL, displayName: pmDocument.displayName) { [weak self] in
+        claudePanel = ClaudePanel(fileURL: { [weak self] in self?.pmDocument.fileURL ?? fileURL },
+                                  displayName: pmDocument.displayName) { [weak self] in
             self?.pdfView.document
         }
         // 답의 (p.N)을 누르면 그 쪽으로 간다(링크 이동처럼 Back으로 돌아올 수 있다).

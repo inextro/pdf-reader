@@ -44,7 +44,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// 창을 띄우고 서재 일(확장 서버, workspace 감시, 업데이트 확인)을 시작한다. 지난번에 열려 있던 PDF도 다시 연다.
+    /// 리더 Claude 패널이 PDF로 서재 항목을 찾게 한다(대화를 서재 항목으로 이어 가고, 서재의 서지 정보를 넘긴다).
+    private func connectClaudePanel() {
+        ClaudeIntegration.paperInfo = { url in
+            let store = LibraryStore.shared
+            guard let item = Library.entry(forPDF: url, in: store.items, folder: store.folder) else { return nil }
+            let authors = item.authors.prefix(8).map { [$0.given, $0.family].compactMap { $0 }.filter { !$0.isEmpty }
+                .joined(separator: " ") }.joined(separator: ", ")
+            return ClaudePaperInfo(key: item.key, title: item.title.isEmpty ? nil : item.title,
+                                   authors: authors.isEmpty ? nil : authors, venue: item.venue,
+                                   year: item.year.map(String.init))
+        }
+    }
+
     private func start() {
+        connectClaudePanel()
         guard !started else { return }
         started = true
         showLibrary(nil)

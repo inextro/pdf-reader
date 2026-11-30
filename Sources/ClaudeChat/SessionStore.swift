@@ -65,6 +65,17 @@ public struct ChatSession: Codable, Equatable, Sendable {
     public var isFresh: Bool { !messages.contains { $0.role == .assistant && $0.error == nil } }
 }
 
+/// 대화 키: 서재 논문이면 "item:<서재 항목 key>"(파일을 옮기거나 이름이 바뀌어도 같음), 아니면 파일 경로.
+public enum ChatKey {
+    /// 파일 경로로 저장된 옛 대화가 있으면 서재 항목 키로 옮긴다.
+    public static func resolve(path: String, itemKey: String?, store: ChatSessionStore) -> String {
+        guard let itemKey else { return path }
+        let key = "item:" + itemKey
+        store.rename(path, to: key)
+        return key
+    }
+}
+
 /// `~/Library/Application Support/PaperLibrary/Claude/sessions.json`.
 /// 논문 키(서재 항목 key, 서재 밖 PDF는 파일 경로) → 대화. SQLite·백업에는 넣지 않는다(지워도 되는 부가 정보).
 public final class ChatSessionStore: @unchecked Sendable {
@@ -119,6 +130,19 @@ public final class ChatSessionStore: @unchecked Sendable {
         }
         try? write(snapshot)
         return Array(old.keys)
+    }
+
+    /// 대화의 키를 바꾼다(파일 경로로 찾던 대화를 서재 항목 ID로 옮길 때). 새 키에 이미 대화가 있으면 그대로 둔다.
+    @discardableResult
+    public func rename(_ old: String, to new: String) -> Bool {
+        lock.lock()
+        guard old != new, sessions[new] == nil, let session = sessions[old] else { lock.unlock(); return false }
+        sessions[new] = session
+        sessions[old] = nil
+        let snapshot = sessions
+        lock.unlock()
+        try? write(snapshot)
+        return true
     }
 
     public func remove(_ key: String) throws {
