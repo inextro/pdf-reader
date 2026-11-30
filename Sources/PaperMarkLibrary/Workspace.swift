@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 /// workspace 폴더와 DB를 맞춘다. 컬렉션은 workspace 안의 폴더이고, PDF가 있는 폴더의 컬렉션이 그 논문의 원본 자리다.
 /// 다른 컬렉션 소속은 참조다(DB에만 있고 폴더에는 파일이 없다). 원본·참조는 PDF 경로와 컬렉션 경로를 비교해 정한다.
@@ -423,6 +424,50 @@ public struct Workspace {
                 report.relinked += 1
             }
 
+            // 1-2. Finder에서 파일 이름을 바꾼 PDF: 이름으로 못 찾은 것 중에서
+            //   (a) 같은 폴더에서 사라진 PDF도 하나, 새 PDF도 하나면 이름만 바꾼 것으로 본다.
+            //   (b) 아니면 새 PDF 앞 두 쪽에 논문 제목이 들어 있는 것이 하나뿐일 때 그것으로 본다(옮기며 바꾼 경우 포함).
+            let titles = Dictionary(try library.db.query("SELECT id, title FROM items").compactMap { row -> (Int64, String)? in
+                guard let id = row.int("id") else { return nil }
+                return (id, row["title"] ?? "")
+            }, uniquingKeysWith: { a, _ in a })
+            let stillMissing = try library.db.query("SELECT id, item_id, path FROM attachments WHERE path NOT LIKE '/%'")
+                .filter { row in row["path"].map { !fm.fileExists(atPath: url($0).path) } ?? false }
+            let missingByFolder = Dictionary(grouping: stillMissing) { Self.key(Self.folder(of: $0["path"] ?? "") ?? "") }
+            // 새 PDF의 앞 두 쪽 글자는 한 번만 읽는다.
+            var pageText: [String: String?] = [:]
+            func mentions(_ file: String, _ title: String) -> Bool? {
+                if pageText[file] == nil { pageText[file] = .some(Self.firstPagesText(of: url(file))) }
+                guard let text = pageText[file] ?? nil, !text.isEmpty else { return nil }
+                let needle = String(Self.normalizedTitle(title).prefix(60))
+                return needle.isEmpty ? nil : text.contains(needle)
+            }
+            for row in stillMissing {
+                guard let id = row.int("id"), let item = row.int("item_id"), let path = row["path"] else { continue }
+                let folderKey = Self.key(Self.folder(of: path) ?? "")
+                let sameFolder = unlinked.filter { Self.key(Self.folder(of: $0) ?? "") == folderKey }
+                var found: String?
+                let title = titles[item] ?? ""
+                let checkable = Self.normalizedTitle(title).count >= 12
+                if sameFolder.count == 1, missingByFolder[folderKey]?.count == 1,
+                   !checkable || mentions(sameFolder[0], title) != false {
+                    // 글자가 있는 PDF인데 제목이 없으면 다른 논문(지우고 새로 받은 것)으로 보고 붙이지 않는다.
+                    found = sameFolder[0]
+                } else if checkable {
+                    let matches = unlinked.filter { mentions($0, title) == true }
+                    if matches.count == 1 { found = matches[0] }
+                }
+                guard let found else { continue }
+                unlinked.removeAll { $0 == found }
+                try library.db.run("UPDATE attachments SET path = ? WHERE id = ?", [.text(found), .int(id)])
+                let oldFolder = Self.folder(of: path) ?? ""
+                if Self.key(oldFolder) != Self.key(Self.folder(of: found) ?? "") {
+                    moves.append((oldFolder, Self.folder(of: found) ?? ""))
+                    if let old = pathToID[Self.key(oldFolder)] { oldHomes[item] = old }
+                }
+                report.relinked += 1
+            }
+
             // 2. 폴더가 사라진 컬렉션: 이름을 바꾼 것이면 따라가고, 아니면 지운다. 얕은 것부터.
             let order = initialPaths.sorted { $0.value.split(separator: "/").count < $1.value.split(separator: "/").count }.map(\.key)
             for id in order {
@@ -469,6 +514,17 @@ public struct Workspace {
             report.newFiles = unlinked.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         }
         return report
+    }
+
+    /// 제목 비교용: 소문자, 글자와 숫자만.
+    static func normalizedTitle(_ s: String) -> String {
+        String(s.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+    }
+
+    /// PDF 앞 두 쪽 글자(제목 비교용으로 다듬은 것). 열 수 없으면 nil, 스캔 PDF처럼 글자가 없으면 빈 문자열.
+    static func firstPagesText(of url: URL) -> String? {
+        guard let doc = PDFDocument(url: url) else { return nil }
+        return normalizedTitle((0..<min(2, doc.pageCount)).compactMap { doc.page(at: $0)?.string }.joined(separator: " "))
     }
 
     /// 사라진 컬렉션 폴더 path가 어디로 갔는지: 안의 PDF가 함께 옮겨 간 폴더, 또는 같은 부모 아래 하나뿐인 새 폴더.

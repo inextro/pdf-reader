@@ -2303,6 +2303,17 @@ do {
         check(k1 == "item:" + itemKey && [k2, k3, k4].allSatisfy { $0 == k1 } && mstore.session(for: oldPath) == nil
               && mstore.session(for: k1)?.messages.count == 2,
               "Claude 대화: 컬렉션 옮기기·폴더 이름 바꾸기·workspace 옮기기에도 같은 대화 (\(k1), \(k4))")
+        // Finder에서 파일 이름만 바꿔도 서재가 따라가고 같은 대화가 이어진다
+        try fm.moveItem(at: finalURL, to: root.appendingPathComponent("Z/renamed.pdf"))
+        let renameReport = try ws.reconcile()
+        let renamedKey = try keyFor(root.appendingPathComponent("Z/renamed.pdf"))
+        let renamedAttachments = try lib.item(id)!.attachments
+        check(renameReport.relinked == 1 && renameReport.newFiles.isEmpty && renamedAttachments == ["Z/renamed.pdf"]
+              && renamedKey == k1, "Finder 파일 이름 바꾸기: 서재가 따라가고 같은 대화")
+        try fm.moveItem(at: root.appendingPathComponent("Z/renamed.pdf"), to: finalURL)
+        _ = try ws.reconcile()
+        check(try lib.item(id)!.attachments == ["Z/paper.pdf"], "Finder 파일 이름 되돌리기도 따라감")
+
         // 서재에 없는 PDF는 경로로
         let stray = mvDir.appendingPathComponent("stray.pdf")
         makeSamplePDF(at: stray)
@@ -2325,6 +2336,54 @@ do {
                   "Claude 대화: 옮긴 논문에서 이어 묻기(같은 세션 resume)")
         } else { check(false, "Claude 대화: 옮긴 뒤 질문 \(String(describing: moved))") }
     } catch { check(false, "Claude 대화 옮기기: \(error)") }
+
+    // Finder 이름 바꾸기 판정: 같은 폴더 하나씩이면 이름만 바꾼 것, 여럿이면 앞 두 쪽의 제목으로, 다른 논문이면 붙이지 않음
+    do {
+        let fm = FileManager.default
+        let rnDir = claudeDir.appendingPathComponent("rename-ws")
+        try? fm.removeItem(at: rnDir)
+        let root = rnDir.appendingPathComponent("ws")
+        try fm.createDirectory(at: root.appendingPathComponent("A"), withIntermediateDirectories: true)
+        func titled(_ path: String, _ text: String) {
+            var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+            let ctx = CGContext(root.appendingPathComponent(path) as CFURL, mediaBox: &box, nil)!
+            ctx.beginPDFPage(nil)
+            let attr = NSAttributedString(string: text, attributes: [.font: NSFont(name: "Helvetica", size: 14)!])
+            CTFrameDraw(CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(attr), CFRange(location: 0, length: 0),
+                                                 CGPath(rect: box.insetBy(dx: 72, dy: 72), transform: nil), nil), ctx)
+            ctx.endPDFPage()
+            ctx.closePDF()
+        }
+        let lib = try Library(url: rnDir.appendingPathComponent("lib.sqlite"))
+        let a = try lib.insertCollection(name: "A", parent: nil)
+        func add(_ title: String, _ file: String) throws -> Int64 {
+            titled(file, title + "\nAbstract. Body text.")
+            var m = PaperMetadata()
+            m.title = title
+            let id = try lib.add(m, citationKey: nil, collectionID: a)
+            try lib.addAttachment(file, to: id)
+            return id
+        }
+        let p1 = try add("Graph neural networks for recommendation", "A/one.pdf")
+        let p2 = try add("Large language models as rankers", "A/two.pdf")
+        let p3 = try add("Serendipity in recommender systems", "A/three.pdf")
+        let ws = Workspace(library: lib, root: root)
+        _ = try ws.reconcile()
+        // 두 개를 한꺼번에 이름 바꿈(서로 바뀐 이름) → 제목으로 가려낸다
+        try fm.moveItem(at: root.appendingPathComponent("A/one.pdf"), to: root.appendingPathComponent("A/GNN 2024.pdf"))
+        try fm.moveItem(at: root.appendingPathComponent("A/two.pdf"), to: root.appendingPathComponent("A/LLM ranker.pdf"))
+        let r1 = try ws.reconcile()
+        let (a1, a2) = (try lib.item(p1)!.attachments, try lib.item(p2)!.attachments)
+        check(r1.relinked == 2 && a1 == ["A/GNN 2024.pdf"] && a2 == ["A/LLM ranker.pdf"],
+              "Finder 이름 바꾸기: 같은 폴더 여러 개는 제목으로 가려냄")
+        // 지우고 다른 논문을 받음 → 붙이지 않는다
+        try fm.removeItem(at: root.appendingPathComponent("A/three.pdf"))
+        titled("A/other.pdf", "A completely different paper about databases\nAbstract.")
+        let r2 = try ws.reconcile()
+        let a3 = try lib.item(p3)!.attachments
+        check(r2.relinked == 0 && r2.newFiles == ["A/other.pdf"] && a3 == ["A/three.pdf"],
+              "Finder: 지우고 다른 논문을 받으면 붙이지 않음")
+    } catch { check(false, "Finder 이름 바꾸기 판정: \(error)") }
 
     // system.md: 작업 폴더에 쓰고 내용이 같으면 다시 쓰지 않음
     let sysURL = try ClaudeSystemPrompt.install(in: claudeDir)
