@@ -15,6 +15,9 @@ public enum ClaudeSystemPrompt {
     - Some parts are not included (listed in the paper header as omitted, e.g. References p.12–14). If you need
       one to answer, reply with only [[NEED p.X-Y]] and nothing else; the pages will be sent. Don't guess them.
     - You have no tools. Don't offer to open files or browse.
+    - Your answer is rendered as Markdown with KaTeX. Write every formula, variable and math symbol in LaTeX:
+      inline as $...$ and displayed as $$...$$ (e.g. $\\theta$, $p_\\theta(x)$, $\\sum_i x_i$). Never write math with
+      Unicode symbols (θ, ∑, ≤, x²) or plain text like p_theta(x), and never put math in code blocks.
 
     """
 

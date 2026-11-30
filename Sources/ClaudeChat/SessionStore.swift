@@ -101,6 +101,26 @@ public final class ChatSessionStore: @unchecked Sendable {
         try write(snapshot)
     }
 
+    /// 마지막으로 쓴 지 days일이 지난 대화를 지운다(그 대화에 붙인 사진 파일도). Claude Code가 세션 파일을
+    /// 기본 30일 뒤 지워서, 화면 기록도 같은 기간에 맞춘다(정민 결정 2026-11-30). 지운 키를 돌려준다.
+    @discardableResult
+    public func prune(olderThan days: Int = 30, now: Date = Date(), imagesDirectory: URL? = nil) -> [String] {
+        lock.lock()
+        let limit = now.addingTimeInterval(-Double(days) * 86_400)
+        let old = sessions.filter { $0.value.lastUsedAt < limit }
+        for key in old.keys { sessions[key] = nil }
+        let snapshot = sessions
+        lock.unlock()
+        guard !old.isEmpty else { return [] }
+        if let imagesDirectory {
+            for name in old.values.flatMap({ $0.messages.flatMap { $0.images ?? [] } }) {
+                try? FileManager.default.removeItem(at: imagesDirectory.appendingPathComponent(name))
+            }
+        }
+        try? write(snapshot)
+        return Array(old.keys)
+    }
+
     public func remove(_ key: String) throws {
         lock.lock()
         sessions[key] = nil

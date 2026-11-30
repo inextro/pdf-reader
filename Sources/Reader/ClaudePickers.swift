@@ -8,6 +8,14 @@ final class ModelPickerController: NSViewController {
     var onClose: (() -> Void)?
 
     private let effortControl = NSSegmentedControl()
+    private let accountLabel = NSTextField(labelWithString: "")
+
+    private func updateAccount() {
+        let account = ClaudeShared.account
+        let who = [account?.email, account?.planName.map { "\($0) plan" }].compactMap { $0 }.joined(separator: " · ")
+        accountLabel.stringValue = who.isEmpty ? "Claude Code" : who
+        accountLabel.toolTip = accountLabel.stringValue
+    }
     private var rows: [ClaudeModel: ChoiceRow] = [:]
 
     override func loadView() {
@@ -18,7 +26,8 @@ final class ModelPickerController: NSViewController {
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
 
         stack.addArrangedSubview(header("Model"))
-        for model in ClaudeModel.allCases {
+        // 정민 요청 순서: Fable, Haiku, Opus, Sonnet.
+        for model in ClaudeModel.allCases.reversed() {
             let row = ChoiceRow(title: ClaudeShared.modelName(model)) { [weak self] in
                 ClaudeShared.model = model
                 self?.refresh()
@@ -50,22 +59,39 @@ final class ModelPickerController: NSViewController {
         line.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
         stack.setCustomSpacing(10, after: effortControl)
 
-        let account = ClaudeShared.account
-        let who = [account?.email, account?.planName.map { "\($0) plan" }].compactMap { $0 }.joined(separator: " · ")
-        let info = NSTextField(labelWithString: who.isEmpty ? "Connected through Claude Code" : who)
-        info.font = .systemFont(ofSize: 12)
-        info.textColor = .tertiaryLabelColor
-        info.lineBreakMode = .byTruncatingMiddle
+        // 계정 줄(이메일 · 요금제)은 한 줄을 다 쓰고, Disconnect는 그 아래 오른쪽에 둔다(잘리지 않게).
+        accountLabel.font = .systemFont(ofSize: 12)
+        accountLabel.textColor = .secondaryLabelColor
+        accountLabel.lineBreakMode = .byTruncatingMiddle
+        accountLabel.maximumNumberOfLines = 1
         let disconnect = NSButton(title: "Disconnect", target: self, action: #selector(disconnectTapped))
         disconnect.isBordered = false
         disconnect.font = .systemFont(ofSize: 12)
         disconnect.contentTintColor = .secondaryLabelColor
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let bottom = NSStackView(views: [info, spacer, disconnect])
-        bottom.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        stack.addArrangedSubview(bottom)
-        bottom.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
+        let accountRow = NSStackView(views: [accountLabel])
+        accountRow.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        let disconnectRow = NSStackView(views: [spacer, disconnect])
+        disconnectRow.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        for row in [accountRow, disconnectRow] {
+            stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
+        }
+        updateAccount()
+        // 앱을 다시 켜면 계정을 아직 모른다. 그때 읽어 온다(API를 부르지 않는다).
+        if ClaudeShared.account == nil {
+            ClaudeShared.executable { url in
+                guard let url else { return }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let auth = ClaudeLocator.authStatus(of: url)
+                    DispatchQueue.main.async { [weak self] in
+                        ClaudeShared.account = auth
+                        self?.updateAccount()
+                    }
+                }
+            }
+        }
 
         stack.widthAnchor.constraint(equalToConstant: 280).isActive = true
         view = stack
@@ -156,7 +182,7 @@ final class InstructionsController: NSViewController, NSTextViewDelegate {
         text.isVerticallyResizable = true
         text.autoresizingMask = [.width]
         text.delegate = self
-        text.hintText = "Applies to every paper in Quillo. Not used anywhere else."
+        text.hintText = "Applies to every paper in Quillo.\nNot used anywhere else."
         let scroller = NSScrollView()
         scroller.documentView = text
         scroller.hasVerticalScroller = true

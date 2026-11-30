@@ -4,7 +4,18 @@ import PDFKit
 
 /// 리더 탭들이 함께 쓰는 Claude 설정과 대화 저장소.
 enum ClaudeShared {
+    /// 대화 저장소.
     static let store = ChatSessionStore()
+
+    private static var lastPrune: Date?
+
+    /// 30일 넘게 안 쓴 대화를 사진과 함께 지운다. 앱을 오래 켜 두어도 지워지도록 패널이 대화를 그리거나 보낼 때마다
+    /// 부르고, 실제 정리는 한 시간에 한 번만 한다.
+    static func pruneIfNeeded(_ store: ChatSessionStore = store, now: Date = Date()) {
+        if let lastPrune, now.timeIntervalSince(lastPrune) < 3600, store === Self.store { return }
+        if store === Self.store { lastPrune = now }
+        store.prune(olderThan: 30, now: now, imagesDirectory: store.url.deletingLastPathComponent().appendingPathComponent("images"))
+    }
     static let settingsDidChange = Notification.Name("QuilloClaudeSettingsDidChange")
     /// 패널을 열어 두었는지. 모든 PDF 탭이 따른다.
     static let panelOpenKey = "readerClaudePanelOpen"
@@ -178,6 +189,12 @@ final class ClaudePanel: NSViewController {
     var isRunning: Bool { turn != nil }
 
     // MARK: 화면
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        // 다시 열 때(앱을 며칠 켜 둔 뒤 등) 30일 지난 대화가 남아 있지 않게 한다.
+        if isViewLoaded, ClaudeShared.connected { reloadMessages() }
+    }
 
     override func loadView() {
         let view = NSView()
@@ -463,7 +480,7 @@ final class ClaudePanel: NSViewController {
         let set = !ClaudeShared.instructions.isEmpty
         let color: NSColor = set ? .controlAccentColor : .secondaryLabelColor
         instructionsButton.contentTintColor = color
-        instructionsButton.attributedTitle = NSAttributedString(string: set ? " Instructions for Claude · On" : " Instructions for Claude",
+        instructionsButton.attributedTitle = NSAttributedString(string: set ? " Instructions for Claude · On" : " Instructions for Claude · Off",
                                                                 attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: color])
         instructionsButton.toolTip = "Tell Claude about you and how to answer. Applies to every paper in Quillo."
     }
@@ -626,6 +643,7 @@ final class ClaudePanel: NSViewController {
     }
 
     private func reloadMessages() {
+        ClaudeShared.pruneIfNeeded(store)
         let messages = store.session(for: key)?.messages ?? []
         conversation.render(messages.map(webMessage))
         streaming = false
@@ -667,6 +685,10 @@ final class ClaudePanel: NSViewController {
     private func send() {
         let question = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard ClaudeShared.connected, !question.isEmpty, turn == nil, !preparing else { return }
+        // 오래 켜 둔 동안 30일이 지났으면 먼저 지우고 새 대화로 시작한다.
+        let before = store.session(for: key) != nil
+        ClaudeShared.pruneIfNeeded(store)
+        if before, store.session(for: key) == nil { reloadMessages() }
         preparing = true
         updateSendButton()
         showActivity("Preparing…")

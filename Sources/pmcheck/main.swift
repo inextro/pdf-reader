@@ -2217,6 +2217,30 @@ do {
           && ClaudeAuthStatus.parse(#"{"loggedIn":false}"#)?.loggedIn == false && ClaudeAuthStatus.parse("nope") == nil,
           "Claude 연결: auth status 읽기")
 
+    // 30일 넘게 안 쓴 대화는 사진과 함께 지운다
+    do {
+        let pruneDir = claudeDir.appendingPathComponent("prune")
+        try? FileManager.default.removeItem(at: pruneDir)
+        let imagesDir = pruneDir.appendingPathComponent("images")
+        try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+        try Data([1]).write(to: imagesDir.appendingPathComponent("old.png"))
+        try Data([1]).write(to: imagesDir.appendingPathComponent("new.png"))
+        let pstore = ChatSessionStore(url: pruneDir.appendingPathComponent("sessions.json"))
+        let now = Date()
+        var oldUser = ChatMessage(role: .user, text: "옛 질문"); oldUser.images = ["old.png"]
+        var newUser = ChatMessage(role: .user, text: "새 질문"); newUser.images = ["new.png"]
+        var oldSession = ChatSession(contextHash: "a", messages: [oldUser]); oldSession.lastUsedAt = now.addingTimeInterval(-31 * 86_400)
+        var newSession = ChatSession(contextHash: "b", messages: [newUser]); newSession.lastUsedAt = now.addingTimeInterval(-29 * 86_400)
+        try pstore.set(oldSession, for: "old")
+        try pstore.set(newSession, for: "new")
+        let removed = pstore.prune(olderThan: 30, now: now, imagesDirectory: imagesDir)
+        let reloaded = ChatSessionStore(url: pstore.url)
+        check(removed == ["old"] && reloaded.session(for: "old") == nil && reloaded.session(for: "new") != nil
+              && !FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent("old.png").path)
+              && FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent("new.png").path),
+              "Claude 보관: 30일 넘게 안 쓴 대화·사진만 지움")
+    } catch { check(false, "Claude 보관: \(error)") }
+
     // system.md: 작업 폴더에 쓰고 내용이 같으면 다시 쓰지 않음
     let sysURL = try ClaudeSystemPrompt.install(in: claudeDir)
     let before = try FileManager.default.attributesOfItem(atPath: sysURL.path)[.modificationDate] as? Date
