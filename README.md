@@ -50,6 +50,11 @@ standard annotations, so they show up in PDF Expert on iPad and in other PDF rea
   following any link, press `⌘[` to come back where you were (`⌘]` goes forward again).
 - **Table of contents in the sidebar.** It lists the PDF's sections and subsections with page numbers. Click one
   to jump there; the section you are reading stays highlighted as you scroll.
+- **Ask Claude about the paper.** `⌘K` opens a chat panel on the right. It uses Claude Code on this Mac with your
+  Claude plan (no API key). Claude reads the paper's pages as a PDF, so it understands tables, figures, and
+  equations; answers show formulas and tables, and page references such as (p.4) jump to that page. Paste images
+  into the question, pick the model and effort, and write **Instructions for Claude** that apply to every paper.
+  Requires [Claude Code](https://claude.com/claude-code); conversations unused for 30 days are deleted.
 - **Customizable keyboard shortcuts** in **Settings → Reader** (`⌘,`).
 - **Picks up where you left off.** Reopens the papers you had open, at the page you were reading.
 - **Saves automatically** to the original file, and every change can be undone.
@@ -63,7 +68,7 @@ it. Double-click a paper to open its PDF in a new tab.
 - `⌘W` closes the current PDF tab. Drag a tab to reorder it. Right-click a tab to close other tabs or show the file
   in Finder.
 - The toolbar follows the tab: search and Add by Identifier in the library, highlighter, eraser, and colors in a PDF.
-- The library and the PDF tabs each keep their own sidebar state.
+- The library and the PDF tabs each keep their own sidebar state (shown or hidden), and share one sidebar width.
 
 The library keeps the bibliographic data in a local database and leaves the PDFs as plain files in a folder you
 choose (for example in Google Drive).
@@ -195,6 +200,7 @@ Reader shortcuts, except `Space`, `T`, and `Esc`, can be changed in **Settings �
 | Translate the selection | `⌘T` |
 | Find / next / previous result | `⌘F` / `⌘G` or `Return` / `⇧⌘G` or `⇧Return` |
 | Show or hide the sidebar | `⌘B` |
+| Show or hide the Claude panel | `⌘K` |
 | Show the library | `⌘L` |
 | Back / forward (after following a link, a section, or a search result) | `⌘[` / `⌘]` |
 | Zoom in / out / fit | `⌘=` / `⌘-` / `⌘0` |

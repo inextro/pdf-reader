@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0
+
+- New: **Ask Claude about the paper you are reading.** Press `⌘K` (or the Claude button in the toolbar) to open a
+  chat panel on the right of a PDF tab. It uses Claude Code on this Mac with your Claude plan, so no API key is
+  needed. The first time, click **Connect**; Quillo checks that Claude Code is installed and signed in and shows the
+  account it will use.
+  - Claude reads the paper's main pages as a PDF, so tables, figures, and equations are understood. References and
+    appendices are sent only when an answer needs them.
+  - Answers show formulas, tables, and lists. Click a page reference such as (p.4) to jump there.
+  - Paste or drop images into the question box.
+  - Choose the model and effort under the question box. **Instructions for Claude**, above the question box, tells
+    Claude about you and how to answer; it applies to every paper and is not used anywhere else.
+  - Each paper has its own conversation. Conversations not used for 30 days are deleted.
+- Changed: The library and the PDF tabs share one sidebar width, so switching tabs no longer shifts the content.
+
 ## 1.0.11
 
 - New: Edit a citation key right in the library list. Select a paper, then click its Citation Key cell again to edit
