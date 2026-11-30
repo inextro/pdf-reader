@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1
+
+- Fixed: Renaming a PDF in Finder no longer leaves its paper without a PDF. Quillo links the paper to the renamed
+  file: when one PDF disappears and one new PDF appears in the same folder, or when the new PDF's first pages
+  contain the paper's title. A new PDF that is a different paper is not linked.
+- Fixed: A Claude conversation stays with its paper when the paper is moved to another collection, its file is
+  renamed, or the workspace folder is moved. Claude also gets the paper's title, authors, venue, and year from the
+  library.
+
 ## 1.1.0
 
 - New: **Ask Claude about the paper you are reading.** Press `⌘K` (or the Claude button in the toolbar) to open a
