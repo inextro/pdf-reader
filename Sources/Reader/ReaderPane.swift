@@ -52,6 +52,9 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
     // T를 누르고 있는 동안 드래그하면 칠하지 않고 놓는 즉시 번역한다.
     private var translateHeld = false
     private var translateDrag = false
+    // C를 누르고 있는 동안 드래그하면 칠하지 않고 고르기만 한다(Claude에게 물을 글).
+    private var askHeld = false
+    private var askDrag = false
     // 다시 열 때 갈 마지막 페이지. 이동하기 전까지는 페이지 변경을 기록하지 않는다(처음 그릴 때 0쪽으로 덮어쓰지 않게).
     private var pageToRestore: Int?
 
@@ -147,11 +150,14 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
         UserDefaults.standard.set(!claudeItem.isCollapsed, forKey: ClaudeShared.panelOpenKey)
         releaseSpace()
         translateHeld = false
+        askHeld = false
     }
 
     override func paneDidResignKey() {
         releaseSpace()
         translateHeld = false
+        askHeld = false
+        askHeld = false
     }
 
     /// 사용자가 탭을 닫았다. 다음 실행 때 다시 열 목록에서 빼고 문서를 닫는다.
@@ -182,6 +188,14 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
             self?.pdfView.document
         }
         // 지금 보이는 쪽을 Claude 질문에 붙인다.
+        // PDF에서 고른 글(파란 선택)을 Claude 질문에 붙인다.
+        claudePanel.currentSelection = { [weak self] in
+            guard let self, let selection = self.pdfView.currentSelection, let page = selection.pages.first,
+                  let index = self.pdfView.document?.index(for: page) else { return nil }
+            let text = PDFText.cleaned(selection.string ?? "")
+            return text.isEmpty ? nil : (index + 1, String(text.prefix(2000)))
+        }
+        claudePanel.clearSelection = { [weak self] in self?.pdfView.clearSelection() }
         claudePanel.currentPage = { [weak self] in
             guard let self, let page = self.pdfView.currentPage, let index = self.pdfView.document?.index(for: page) else { return nil }
             return index + 1
@@ -292,6 +306,7 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
                 self.mouseDownInPDF = inPDF
                 self.selectionChangedDuringDrag = false
                 self.translateDrag = self.translateHeld
+                self.askDrag = self.askHeld
                 self.doubleClicked = inPDF && event.clickCount == 2
             } else if self.mouseDownInPDF {
                 self.mouseDownInPDF = false
@@ -305,12 +320,15 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
     /// 스페이스바를 누르고 있는 동안만 지우개 모드(떼면 꺼짐). 페이지를 내리는 기본 동작 대신이다.
     /// 지우개가 이미 버튼이나 ⇧⌘E로 켜져 있으면 스페이스바는 아무것도 바꾸지 않는다. Esc는 지우개를 끈다.
     /// T를 누르고 있는 동안 드래그하면 번역한다(형광펜은 칠하지 않음).
+    /// C를 누르고 있는 동안 드래그하면 형광펜 없이 평소처럼 고르기만 한다(고른 글은 Claude 질문에 붙는다).
     /// 검색창 등 글자 입력 중일 때는 건드리지 않는다.
     private func handleKey(_ event: NSEvent) -> Bool {
         // 한글 입력 중에는 T 키가 "ㅅ"으로 들어오므로 글자가 아니라 키 위치(kVK_ANSI_T = 17)로 본다.
         let isT = event.keyCode == 17
+        let isC = event.keyCode == 8    // kVK_ANSI_C(한글 입력 중에는 "ㅊ")
         if event.type == .keyUp {
             if isT, translateHeld { translateHeld = false; return true }
+            if isC, askHeld { askHeld = false; return true }
             guard event.keyCode == 49, spaceHeld else { return false }
             releaseSpace()
             return true
@@ -327,6 +345,9 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
             return true
         case _ where isT:
             if !event.isARepeat { translateHeld = true }
+            return true
+        case _ where isC:
+            if !event.isARepeat { askHeld = true }
             return true
         case 53 where ColorStore.shared.eraserMode:    // Esc
             spaceHeld = false
@@ -381,9 +402,20 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
 
     @objc private func pdfSelectionChanged(_ note: Notification) {
         if mouseDownInPDF { selectionChangedDuringDrag = true }
+        claudePanel?.viewingPageChanged()
     }
 
     private func highlightAfterDrag() {
+        if askDrag {
+            // 칠하지 않고 고른 글을 그대로 둔다(단어 경계로만 맞춘다).
+            askDrag = false
+            if selectionChangedDuringDrag, let selection = pdfView.currentSelection.map(Highlights.snappedToWords) {
+                pdfView.setCurrentSelection(selection, animate: false)
+            }
+            selectionChangedDuringDrag = false
+            claudePanel.viewingPageChanged()
+            return
+        }
         if translateDrag {
             translateDrag = false
             if selectionChangedDuringDrag { translateSelection(nil) }

@@ -160,6 +160,9 @@ final class ClaudePanel: NSViewController {
     private let currentPDF: () -> PDFDocument?
     /// 리더가 알려 주는, 지금 화면에 보이는 쪽(1부터).
     var currentPage: () -> Int? = { nil }
+    /// 리더에서 고른 글(파란 선택): (쪽, 글). 질문에 함께 보낸다.
+    var currentSelection: () -> (page: Int, text: String)? = { nil }
+    var clearSelection: () -> Void = {}
     /// 입력 상자 아래 줄 왼쪽: 질문에 붙을 쪽 "p.5". 눌러서 켜고 끈다.
     private let pageButton = NSButton()
     private static let includePageKey = "claudeIncludeViewingPage"
@@ -335,6 +338,8 @@ final class ClaudePanel: NSViewController {
         pageButton.target = self
         pageButton.action = #selector(togglePage(_:))
         pageButton.translatesAutoresizingMaskIntoConstraints = false
+        pageButton.lineBreakMode = .byTruncatingTail
+        pageButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for sub in [attachmentRow, inputScroll, pageButton, modelButton, sendButton] as [NSView] { inputCard.addSubview(sub) }
 
         for sub in [header, conversation, emptyView, connectView, activity, instructionsButton, inputCard] as [NSView] { view.addSubview(sub) }
@@ -569,6 +574,19 @@ final class ClaudePanel: NSViewController {
     }
 
     private func updatePageButton() {
+        // 고른 글이 있으면 그 글을, 없으면 보고 있는 쪽을 보인다.
+        if let selection = currentSelection() {
+            pageButton.isHidden = false
+            let preview = selection.text.count > 28 ? String(selection.text.prefix(28)) + "…" : selection.text
+            pageButton.image = NSImage(systemSymbolName: "text.quote", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+            pageButton.contentTintColor = .controlAccentColor
+            pageButton.attributedTitle = NSAttributedString(string: " “\(preview)” p.\(selection.page)", attributes: [
+                .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.controlAccentColor,
+            ])
+            pageButton.toolTip = "The selected text is sent with your question. Click to deselect."
+            return
+        }
         guard let page = currentPage() else { pageButton.isHidden = true; return }
         pageButton.isHidden = false
         let on = includePage
@@ -584,7 +602,11 @@ final class ClaudePanel: NSViewController {
     }
 
     @objc private func togglePage(_ sender: Any?) {
-        includePage.toggle()
+        if currentSelection() != nil {
+            clearSelection()
+        } else {
+            includePage.toggle()
+        }
         updatePageButton()
     }
 
@@ -800,7 +822,9 @@ final class ClaudePanel: NSViewController {
         let images = attachments
         clearAttachments()
         let names = images.compactMap { saveImage($0) }
+        let selected = currentSelection()
         let request = ChatTurn.Request(key: key, context: context, question: question,
+                                       selection: selected.map { PaperContext.Highlight(page: $0.page, text: $0.text) },
                                        images: images.map { .image($0.data, mediaType: $0.mediaType) }, imageNames: names,
                                        viewingPage: includePage ? currentPage() : nil,
                                        model: ClaudeShared.model, effort: ClaudeShared.effort)
@@ -809,6 +833,8 @@ final class ClaudePanel: NSViewController {
                             onStatus: { [weak self] in self?.showActivity($0 ?? "Thinking…") },
                             onDone: { [weak self] _ in self?.finished() })
         self.turn = turn
+        // 보낸 글은 PDF에서 선택을 풀어 다음 질문에 다시 붙지 않게 한다.
+        if selected != nil { clearSelection(); updatePageButton() }
         emptyView.isHidden = true
         conversation.appendUser(webMessage(request.userMessage))
         startedAt = Date()
@@ -1141,7 +1167,7 @@ public enum ClaudePanelPreview {
 
     public static func render(messages: [ChatMessage], size: NSSize, dark: Bool, status: String = "",
                               draft: String = "", connected: Bool = true, showConnectedStep: Bool = false,
-                              storeURL: URL) -> Data? {
+                              selection: (page: Int, text: String)? = nil, storeURL: URL) -> Data? {
         let store = ChatSessionStore(url: storeURL)
         let fileURL = URL(fileURLWithPath: "/preview/paper.pdf")
         if !messages.isEmpty {
@@ -1153,6 +1179,7 @@ public enum ClaudePanelPreview {
         defer { ClaudeShared.connected = wasConnected }
         let panel = ClaudePanel(fileURL: { fileURL }, displayName: "paper", store: store) { nil }
         panel.currentPage = { 5 }
+        panel.currentSelection = { selection }
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

@@ -81,6 +81,7 @@ if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--claude-previe
     try? connected?.write(to: dir.appendingPathComponent("claude-panel-connected.png"))
     let running = ClaudePanelPreview.render(messages: Array(messages.prefix(2)) + [ChatMessage(role: .user, text: "부록도 봐줘")],
                                             size: NSSize(width: 400, height: 600), dark: true, status: "Reading Appendix…",
+                                            selection: (6, "we report the latency of SOLAR in Appendix E"),
                                             storeURL: dir.appendingPathComponent("preview-running.json"))
     try? running?.write(to: dir.appendingPathComponent("claude-panel-running.png"))
     for (name, data) in ClaudePanelPreview.renderPopovers(dark: true) {
