@@ -52,8 +52,9 @@ standard annotations, so they show up in PDF Expert on iPad and in other PDF rea
   to jump there; the section you are reading stays highlighted as you scroll.
 - **Ask Claude about the paper.** `⌘K` opens a chat panel on the right. It uses Claude Code on this Mac with your
   Claude plan (no API key). Claude reads the paper's pages as a PDF, so it understands tables, figures, and
-  equations; answers show formulas and tables, and page references such as (p.4) jump to that page. Paste images
-  into the question, pick the model and effort, and write **Instructions for Claude** that apply to every paper.
+  equations; answers show formulas and tables, and page references such as (p.4) jump to that page. Claude knows
+  the page you are looking at, so "this figure" means the one on screen. Paste images into the question, pick the
+  model and effort, and write **Instructions for Claude** that apply to every paper.
   Requires [Claude Code](https://claude.com/claude-code); conversations unused for 30 days are deleted.
 - **Customizable keyboard shortcuts** in **Settings → Reader** (`⌘,`).
 - **Picks up where you left off.** Reopens the papers you had open, at the page you were reading.

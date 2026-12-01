@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+- New: Claude knows which page you are looking at. Ask about "this figure" or "this table" and Claude looks at the
+  page on screen. If that page is in the references or appendix, it is sent with your question, so there is no
+  extra wait. The page shows as **p.5** under the question box; click it to stop sending it.
+- Fixed: Pasting an image with `⌘V` into the Claude question box did nothing. Screenshots, images copied from
+  Preview or a browser, and image files copied in Finder now paste, and image files can be dropped onto the box.
+  Text copied from a document still pastes as text.
+
 ## 1.1.1
 
 - Fixed: Renaming a PDF in Finder no longer leaves its paper without a PDF. Quillo links the paper to the renamed
