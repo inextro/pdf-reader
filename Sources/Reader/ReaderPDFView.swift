@@ -331,6 +331,12 @@ private final class LinkHoverTracker: NSResponder {
 
     override func mouseExited(with event: NSEvent) { dismiss() }
 
+    /// 팝오버 가운데 x: 링크 가운데에 두되, 팝오버가 PDF 칸(bounds) 밖으로 나가지 않게 당긴다.
+    static func anchorX(linkMidX: CGFloat, width: CGFloat, in bounds: NSRect, margin: CGFloat = 12) -> CGFloat {
+        let lowest = bounds.minX + margin + width / 2, highest = bounds.maxX - margin - width / 2
+        return lowest <= highest ? min(max(linkMidX, lowest), highest) : bounds.midX
+    }
+
     func dismiss() {
         pending?.cancel()
         pending = nil
@@ -340,12 +346,19 @@ private final class LinkHoverTracker: NSResponder {
     }
 
     private func show(_ annotation: PDFAnnotation, on page: PDFPage) {
+        // 글자 위아래가 잘리지 않게 줄 영역을 조금 넓힌다(쪽 밖으로는 넓히지 않음).
         guard view.window?.isKeyWindow == true,
-              let regions = PDFLinks.citationPreview(for: annotation, on: page)?.filter({ $0.rect.width > 1 && $0.rect.height > 1 }),
-              let widest = regions.map(\.rect.width).max()
+              let found = PDFLinks.citationPreview(for: annotation, on: page)?.filter({ $0.rect.width > 1 && $0.rect.height > 1 })
         else { return }
+        let regions = found.map { region in
+            (page: region.page, omittedBefore: region.omittedBefore,
+             rect: region.rect.insetBy(dx: -2, dy: -2).intersection(region.page.bounds(for: .cropBox)))
+        }
+        guard let widest = regions.map(\.rect.width).max() else { return }
         // 본문과 같은 크기로 보이게 지금 배율로 그린다(확대하면 미리보기도 커진다). 다만 PDF 화면보다 넓어지지는 않게 한다.
-        let scale = min(view.scaleFactor, (view.bounds.width - 40) / widest)
+        // 둘레 여백(pad)을 두어 팝오버 가장자리가 보이게 한다.
+        let pad: CGFloat = 10
+        let scale = min(view.scaleFactor, (view.bounds.width - 40 - pad * 2) / widest)
         // 다음 단·다음 쪽으로 이어진 부분은 아래에 붙이고, 사이에 옅은 선을 그어 끊긴 자리를 알린다.
         // 저자가 너무 많아 가운데를 건너뛴 자리에는 그렇다고 적는다.
         let gap: CGFloat = 7, omittedGap: CGFloat = 20
@@ -353,21 +366,23 @@ private final class LinkHoverTracker: NSResponder {
             .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor(white: 0.45, alpha: 1),
         ])
         let gaps = regions.dropFirst().map { $0.omittedBefore ? omittedGap : gap }.reduce(0, +)
-        let size = NSSize(width: (widest * scale).rounded(),
-                          height: (regions.map { $0.rect.height * scale }.reduce(0, +) + gaps).rounded())
+        let inner = NSSize(width: (widest * scale).rounded(),
+                           height: (regions.map { $0.rect.height * scale }.reduce(0, +) + gaps).rounded())
+        let size = NSSize(width: inner.width + pad * 2, height: inner.height + pad * 2)
         let image = NSImage(size: size, flipped: false) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             NSColor.white.setFill()
             NSRect(origin: .zero, size: size).fill()
-            var top = size.height
+            context.translateBy(x: pad, y: pad)
+            var top = inner.height
             for (index, region) in regions.enumerated() {
                 if index > 0, region.omittedBefore {
                     let textSize = omittedText.size()
-                    omittedText.draw(at: NSPoint(x: (size.width - textSize.width) / 2, y: top - omittedGap / 2 - textSize.height / 2))
+                    omittedText.draw(at: NSPoint(x: (inner.width - textSize.width) / 2, y: top - omittedGap / 2 - textSize.height / 2))
                     top -= omittedGap
                 } else if index > 0 {
                     NSColor(white: 0.85, alpha: 1).setFill()
-                    NSRect(x: 8, y: top - gap / 2 - 0.5, width: size.width - 16, height: 1).fill()
+                    NSRect(x: 8, y: top - gap / 2 - 0.5, width: inner.width - 16, height: 1).fill()
                     top -= gap
                 }
                 let frame = NSRect(x: 0, y: top - region.rect.height * scale,
@@ -393,7 +408,11 @@ private final class LinkHoverTracker: NSResponder {
         popover.animates = false
         popover.contentViewController = controller
         popover.contentSize = size
-        popover.show(relativeTo: view.convert(annotation.bounds, from: page), of: view, preferredEdge: .minY)
+        // 팝오버는 기준 사각형의 가운데에 맞춰 뜬다. 링크가 PDF 칸 가장자리 가까이 있으면 넓은 팝오버가 옆 칸(목차·Claude)
+        // 위로 삐져나가므로, 기준 사각형을 PDF 칸 안에 들어오는 자리로 옮긴다(높이는 링크 그대로라 바로 아래에 뜬다).
+        let link = view.convert(annotation.bounds, from: page)
+        let anchorX = Self.anchorX(linkMidX: link.midX, width: size.width, in: view.bounds)
+        popover.show(relativeTo: NSRect(x: anchorX - 1, y: link.minY, width: 2, height: link.height), of: view, preferredEdge: .minY)
         self.popover = popover
     }
 }
