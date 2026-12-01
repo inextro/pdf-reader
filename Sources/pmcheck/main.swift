@@ -91,6 +91,45 @@ if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--claude-previe
     exit(0)
 }
 
+// pmcheck --workspace-check <workspace 폴더>: 그 폴더(예: iCloud Drive)를 임시 workspace로 써서 크롬 저장 → 맞추기 → 열기를 흉내 낸다.
+// 임시 서재 DB를 쓰고, 실제 서재·설정은 건드리지 않는다. 끝나면 만든 폴더를 지운다.
+if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--workspace-check" {
+    let fm = FileManager.default
+    let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+    try? fm.createDirectory(at: root.appendingPathComponent("Inbox"), withIntermediateDirectories: true)
+    let tmp = fm.temporaryDirectory.appendingPathComponent("quillo-ws-check-\(UUID().uuidString)")
+    try! fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+    let lib = try! Library(url: tmp.appendingPathComponent("lib.sqlite"))
+    let ws = Workspace(library: lib, root: root)
+    print("1. reconcile(처음):", (try? ws.reconcile(createMissingFolders: true)).map { "\($0)" } ?? "실패")
+    let inbox = try! lib.collections().first { $0.name == "Inbox" }!.id
+    var m = PaperMetadata(); m.title = "Workspace check paper"
+    let id = try! lib.add(m, citationKey: "wscheck", collectionID: inbox)
+    // 크롬 저장(Connector.attach)과 같은 순서: 컬렉션 폴더에 쓰고 workspace 기준 경로로 붙인다.
+    let src = tmp.appendingPathComponent("src.pdf")
+    makeSamplePDF(at: src)
+    let file = root.appendingPathComponent("Inbox/Workspace check paper.pdf")
+    try? fm.removeItem(at: file)
+    do { try Data(contentsOf: src).write(to: file, options: .withoutOverwriting); print("2. PDF 쓰기: 됨", file.path) }
+    catch { print("2. PDF 쓰기 실패:", error) }
+    let stored = Library.storedPath(for: file, in: root)
+    try! lib.addAttachment(stored, to: id)
+    print("3. 저장된 경로:", stored, stored.hasPrefix("/") ? "(절대 경로!)" : "(상대 경로)")
+    for t in [0, 3, 10] {
+        if t > 0 { Thread.sleep(forTimeInterval: TimeInterval(t == 3 ? 3 : 7)) }
+        let r = try? ws.reconcile()
+        let item = try! lib.item(id)!
+        let url = item.attachments.first.map { Library.resolve($0, in: root) }
+        let exists = url.map { fm.fileExists(atPath: $0.path) } ?? false
+        let opens = url.flatMap { PDFDocument(url: $0) } != nil
+        let listing = (try? fm.contentsOfDirectory(atPath: root.appendingPathComponent("Inbox").path)) ?? []
+        print("4. \(t)초 뒤: 첨부 \(item.attachments), 있음 \(exists), PDFKit으로 열림 \(opens), 폴더 \(listing), 맞추기 \(r.map { "\($0)" } ?? "실패")")
+    }
+    try? fm.removeItem(at: root)
+    try? fm.removeItem(at: tmp)
+    exit(0)
+}
+
 let outDir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? FileManager.default.currentDirectoryPath)
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 

@@ -1,11 +1,11 @@
 import AppKit
+import PaperMarkCore
 
 /// 앱에 든 Chrome 확장(Contents/Resources/ChromeExtension). 웹 스토어에 올리지 않아서 사용자가 Load unpacked로 한 번 불러온다.
 /// Chrome은 불러온 폴더를 계속 쓰므로, 앱 업데이트와 상관없이 그대로 있는 Application Support에 복사해 두고 그 폴더를 불러오게 한다.
 enum ChromeExtension {
     static var installedURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("PaperLibrary/ChromeExtension", isDirectory: true)
+        AppData.supportFolder.appendingPathComponent("ChromeExtension", isDirectory: true)
     }
 
     private static var bundledURL: URL? {

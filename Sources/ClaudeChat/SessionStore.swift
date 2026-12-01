@@ -1,4 +1,5 @@
 import Foundation
+import PaperMarkCore
 
 /// 패널에 다시 그릴 메시지 하나.
 public struct ChatMessage: Codable, Equatable, Sendable {
@@ -84,8 +85,7 @@ public final class ChatSessionStore: @unchecked Sendable {
     private let lock = NSLock()
 
     public static var defaultDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("PaperLibrary/Claude", isDirectory: true)
+        AppData.supportFolder.appendingPathComponent("Claude", isDirectory: true)
     }
 
     public init(url: URL = ChatSessionStore.defaultDirectory.appendingPathComponent("sessions.json")) {

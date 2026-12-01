@@ -1,5 +1,6 @@
 import AppKit
 import AppUpdater
+import PaperMarkCore
 import PaperMarkLibrary
 import Reader
 
@@ -17,7 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // 메뉴(색, 단축키)가 설정을 읽기 전에 PaperMark 설정을 가져온다.
-        PaperMarkSettings.importOnce()
+        // 시험 모드 앱은 예전 PaperMark 설정(열려 있던 실제 PDF 목록 등)을 가져오지 않는다.
+        if !AppData.isTestBuild { PaperMarkSettings.importOnce() }
         NSApp.mainMenu = makeMainMenu()
         // Finder 등에서 연 PDF는 AppKit이 문서 컨트롤러로 곧장 보내므로, 거기서 아래 application(_:open:)으로 돌린다.
         (NSDocumentController.shared as? PMDocumentController)?.externalOpen = { [weak self] urls in
@@ -76,14 +78,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.requireWorkspace {
                 // 서재가 비었는데 workspace에 백업이 있으면 먼저 되살릴지 묻는다(DB를 잃었거나 새 Mac).
                 LibraryStore.shared.offerRestoreIfEmpty(in: self.mainWindow.window) {
-                    if extensionUpdated { ChromeExtension.announceUpdate(in: self.mainWindow.window) }
-                    ChromeExtension.offerOnFirstLaunch(in: self.mainWindow.window)
+                    // 시험 모드 앱은 확장 안내·업데이트·기본 PDF 앱 질문을 하지 않는다(실제 Quillo의 일).
+                    let testBuild = AppData.isTestBuild
+                    if extensionUpdated, !testBuild { ChromeExtension.announceUpdate(in: self.mainWindow.window) }
+                    if !testBuild { ChromeExtension.offerOnFirstLaunch(in: self.mainWindow.window) }
                     // 새 버전 확인(켤 때 잠시 뒤 한 번, 그 뒤 하루마다). workspace를 고르는 중에는 묻지 않는다.
-                    UpdateController.shared.start()
+                    if !testBuild { UpdateController.shared.start() }
                     // 예전에 저장한 학술지 논문의 논문 번호(한 번만).
                     LibraryStore.shared.fillArticleNumbers()
                     // workspace 안의 PDF는 Quillo로, 나머지는 Preview로 열지 처음 한 번 묻는다.
-                    DefaultPDFApp.askOnce()
+                    if !testBuild { DefaultPDFApp.askOnce() }
                 }
             }
         }

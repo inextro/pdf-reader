@@ -6,6 +6,8 @@
 #   --library  예전 옵션(PaperMark와 나눠 빌드하던 때). 받아도 무시한다.
 #   --zip      배포용 build/<앱>-<버전>.zip 을 만든다(GitHub Releases에 올리는 파일).
 #   --dev      확인용: arm64만, debug로 빌드한다(빠르고 CPU를 덜 쓴다). 배포에는 쓰지 않는다.
+#   --test     시험 모드 앱 build/Quillo Test.app(bundle ID .test, 데이터는 Application Support/PaperLibrary-Test,
+#              설정도 따로). 실제 서재를 건드리지 않고 처음부터 끝까지 시험할 때 쓴다. 설치하지 않는다.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,13 +16,16 @@ PRODUCT=PaperLibrary
 RES=Resources/PaperLibrary
 CONFIG=release
 ARCHS=(--arch arm64 --arch x86_64)
+TEST=0
 for arg in "$@"; do
   if [ "$arg" = --dev ]; then CONFIG=debug; ARCHS=(--arch arm64); fi
+  if [ "$arg" = --test ]; then TEST=1; CONFIG=debug; ARCHS=(--arch arm64); fi
 done
 
 swift build -c "$CONFIG" --product "$PRODUCT" "${ARCHS[@]}"
 BIN="$(swift build -c "$CONFIG" "${ARCHS[@]}" --show-bin-path)/$PRODUCT"
 APP="build/$NAME.app"
+if [ "$TEST" = 1 ]; then APP="build/$NAME Test.app"; fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -31,6 +36,12 @@ MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$RES/Info.
 vtool -set-build-version macos "$MIN_OS" "$(xcrun --sdk macosx --show-sdk-version)" -replace \
   -output "$APP/Contents/MacOS/$NAME" "$APP/Contents/MacOS/$NAME" 2>/dev/null
 cp "$RES/Info.plist" "$APP/Contents/Info.plist"
+if [ "$TEST" = 1 ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RES/Info.plist").test" \
+    -c "Set :CFBundleName $NAME Test" "$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $NAME Test" "$APP/Contents/Info.plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $NAME Test" "$APP/Contents/Info.plist"
+fi
 cp "$RES/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp -R Extension/Chrome "$APP/Contents/Resources/ChromeExtension"
 # 리더 Claude 패널의 대화 화면(marked + KaTeX). 네트워크 없이 앱 안에서 그린다.

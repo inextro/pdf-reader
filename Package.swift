@@ -7,7 +7,7 @@ let package = Package(
     targets: [
         .target(name: "PaperMarkCore"),
         // 서지 라이브러리(SQLite, Zotero 가져오기, 백업). UI가 없어 pmcheck로 확인한다.
-        .target(name: "PaperMarkLibrary"),
+        .target(name: "PaperMarkLibrary", dependencies: ["PaperMarkCore"]),
         // 업데이트 확인·설치 창
         .target(name: "AppUpdater", dependencies: ["PaperMarkCore"]),
         // 리더 오른쪽 패널의 Claude 채팅: claude CLI 실행·stream-json 파싱·대화 저장. UI가 없어 pmcheck로 확인한다.

@@ -1,4 +1,5 @@
 import AppKit
+import PaperMarkCore
 import PaperMarkLibrary
 import Reader
 
@@ -23,7 +24,7 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
 
     init() {
         super.init(nibName: nil, bundle: nil)
-        title = "Quillo"
+        title = AppData.isTestBuild ? "Quillo Test" : "Quillo"
 
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: Self.controller(for: sidebar))
         sidebarItem.minimumThickness = SharedSidebarWidth.minimum

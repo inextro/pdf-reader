@@ -1,14 +1,14 @@
 import Foundation
+import PaperMarkCore
 
 /// Mac 로컬 SQLite에 둔 서지 라이브러리. PDF는 라이브러리 폴더(Drive)에 있고 DB에는 그 안의 경로만 적는다.
 public final class Library {
     public let db: SQLiteDatabase
     public static let schemaVersion = 1
 
-    /// `~/Library/Application Support/PaperLibrary/library.sqlite`
+    /// `~/Library/Application Support/PaperLibrary/library.sqlite`(시험 모드 앱은 PaperLibrary-Test)
     public static var defaultURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("PaperLibrary/library.sqlite")
+        AppData.supportFolder.appendingPathComponent("library.sqlite")
     }
 
     public init(url: URL = Library.defaultURL) throws {

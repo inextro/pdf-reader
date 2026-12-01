@@ -40,7 +40,10 @@ final class PMDocument: NSDocument {
 
     /// 열거나 이미 열린 PDF를 다시 열면 그 탭을 고르고 창을 앞으로.
     override func showWindows() {
-        guard let pane else { return }
+        // 창이 생기기 전에 열린 문서(켜자마자 Finder에서 연 PDF 등)는 탭이 없다. 그대로 두면 다시 열어도 아무 일이
+        // 일어나지 않으므로, 지금 탭을 만든다.
+        if pane == nil { makeWindowControllers() }
+        guard let pane else { NSLog("%@", "Quillo: no window to show \(fileURL?.lastPathComponent ?? "PDF")"); return }
         MainActor.assumeIsolated {
             guard let host = pane.host else { return }
             host.select(pane)
