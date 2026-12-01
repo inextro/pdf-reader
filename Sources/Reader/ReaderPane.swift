@@ -181,6 +181,11 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
                                   displayName: pmDocument.displayName) { [weak self] in
             self?.pdfView.document
         }
+        // 지금 보이는 쪽을 Claude 질문에 붙인다.
+        claudePanel.currentPage = { [weak self] in
+            guard let self, let page = self.pdfView.currentPage, let index = self.pdfView.document?.index(for: page) else { return nil }
+            return index + 1
+        }
         // 답의 (p.N)을 누르면 그 쪽으로 간다(링크 이동처럼 Back으로 돌아올 수 있다).
         claudePanel.onGoToPage = { [weak self] number in
             guard let self, let page = self.pdfView.document?.page(at: number - 1) else { return }
@@ -617,6 +622,7 @@ final class ReaderPane: Pane, NSToolbarDelegate, NSMenuItemValidation {
     // 앱을 끌 때는 창이 닫히지 않을 수 있어서 페이지가 바뀔 때마다 기록한다.
     @objc private func pageChanged(_ note: Notification) {
         updatePageLabel()
+        claudePanel.viewingPageChanged()
         guard pageToRestore == nil, let url = pmDocument.fileURL, let page = pdfView.currentPage,
               let index = pdfView.document?.index(for: page) else { return }
         Session.setLastPage(index, of: url)

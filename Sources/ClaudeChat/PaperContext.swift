@@ -266,7 +266,8 @@ public struct PaperContext: Equatable, Sendable {
     // MARK: 메시지
 
     /// 새 대화의 첫 메시지. PDF 원본이 있으면 [본문 쪽 PDF, 머리글 + 질문], 없으면 글 하나.
-    public func firstContent(question: String, selection: Highlight? = nil, highlights: [Highlight] = []) -> [ChatContent] {
+    public func firstContent(question: String, selection: Highlight? = nil, highlights: [Highlight] = [],
+                             viewingPage: Int? = nil) -> [ChatContent] {
         let included = includedPages
         if let source, !included.isEmpty, let data = source.data(pages: included), data.count <= Self.maxPDFBytes {
             var out = "<paper\(headerAttributes)>\n"
@@ -274,10 +275,11 @@ public struct PaperContext: Equatable, Sendable {
             if !omitted.isEmpty {
                 out += "Omitted (not attached; ask with [[NEED p.X-Y]] if needed): " + omitted.map(\.label).joined(separator: "; ") + "\n"
             }
-            out += "</paper>\n" + Self.followUp(question: question, selection: selection, highlights: highlights)
+            out += "</paper>\n" + Self.followUp(question: question, selection: selection, highlights: highlights,
+                                                viewingPage: viewingPage)
             return [.pdf(data), .text(out)]
         }
-        return [.text(firstMessage(question: question, selection: selection, highlights: highlights))]
+        return [.text(firstMessage(question: question, selection: selection, highlights: highlights, viewingPage: viewingPage))]
     }
 
     /// 이번 대화에서 PDF로 보내는지(본문 쪽 PDF를 만들 수 있는지).
@@ -309,7 +311,8 @@ public struct PaperContext: Equatable, Sendable {
     }
 
     /// 글로 보낼 때의 첫 메시지: 본문 + (형광펜) + (선택) + 질문.
-    public func firstMessage(question: String, selection: Highlight? = nil, highlights: [Highlight] = []) -> String {
+    public func firstMessage(question: String, selection: Highlight? = nil, highlights: [Highlight] = [],
+                             viewingPage: Int? = nil) -> String {
         var out = "<paper\(headerAttributes)>\n"
         if !omitted.isEmpty {
             out += "Omitted (not included below; ask with [[NEED p.X-Y]] if needed): "
@@ -319,13 +322,14 @@ public struct PaperContext: Equatable, Sendable {
             out += "[p.\(page.number)] \(page.body)\n"
         }
         out += "</paper>\n"
-        out += Self.followUp(question: question, selection: selection, highlights: highlights)
+        out += Self.followUp(question: question, selection: selection, highlights: highlights, viewingPage: viewingPage)
         return out
     }
 
-    /// 이어 묻기: (형광펜) + (선택) + 질문만.
-    public static func followUp(question: String, selection: Highlight? = nil, highlights: [Highlight] = []) -> String {
-        var out = ""
+    /// 이어 묻기: (보고 있는 쪽) + (형광펜) + (선택) + 질문만.
+    public static func followUp(question: String, selection: Highlight? = nil, highlights: [Highlight] = [],
+                                viewingPage: Int? = nil) -> String {
+        var out = viewingPage.map { "<viewing page=\"\($0)\"/>\n" } ?? ""
         if !highlights.isEmpty {
             out += "<highlights>\n"
             for h in highlights {
@@ -338,6 +342,15 @@ public struct PaperContext: Equatable, Sendable {
         }
         out += "질문: \(question)"
         return out
+    }
+
+    /// 보고 있는 쪽이 아직 보내지 않은 쪽일 때 함께 붙일 것: 그 쪽만 담은 PDF와 짧은 설명. PDF가 없으면 그 쪽 글.
+    public func viewingPageContent(_ page: Int) -> [ChatContent]? {
+        guard page >= 1, page <= pages.count else { return nil }
+        if let source, let data = source.data(pages: [page]), data.count <= Self.maxPDFBytes {
+            return [.pdf(data), .text("The attached PDF is paper page \(page) (PDF page 1 = p.\(page)), the page the reader has on screen.")]
+        }
+        return [.text("<pages>\n[p.\(page)] \(pages[page - 1].full)\n</pages>\nAbove is paper page \(page), the page the reader has on screen.")]
     }
 
     /// `[[NEED …]]`에 답할 메시지. PDF 원본이 있으면 그 쪽만 담은 PDF, 없으면 글.

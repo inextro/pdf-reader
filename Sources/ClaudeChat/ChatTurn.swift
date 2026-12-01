@@ -12,6 +12,8 @@ public enum ClaudeSystemPrompt {
       (p.1 = first page of the paper), never the page numbers printed on the pages. If the paper doesn't say, say so; label your own
       background knowledge as such.
     - <selection> is the passage the reader is asking about; <highlights> are passages they marked.
+    - <viewing page="N"/> is the page the reader has on screen. "This figure", "this equation", "this table" or
+      "here" mean something on that page unless the reader says otherwise.
     - Some parts are not included (listed in the paper header as omitted, e.g. References p.12–14). If you need
       one to answer, reply with only [[NEED p.X-Y]] and nothing else; the pages will be sent. Don't guess them.
     - You have no tools. Don't offer to open files or browse.
@@ -62,6 +64,8 @@ public final class ChatTurn: @unchecked Sendable {
         public var effort: ClaudeEffort?
         /// 논문 본문. Claude가 `[[NEED p.X-Y]]`로 요청한 쪽을 여기서 꺼내 보낸다.
         public var context: PaperContext?
+        /// 독자가 보고 있는 쪽. 아직 보내지 않은 쪽이면 그 쪽을 함께 보낸다.
+        public var viewingPage: Int?
 
         public init(key: String, contextHash: String, firstInput: [ChatContent], firstPages: [Int] = [],
                     followUpInput: [ChatContent], userMessage: ChatMessage,
@@ -80,19 +84,22 @@ public final class ChatTurn: @unchecked Sendable {
         /// 논문 본문으로 요청을 만든다: 첫 질문이면 본문+질문, 이어 묻기면 질문만.
         public init(key: String, context: PaperContext, question: String,
                     selection: PaperContext.Highlight? = nil, highlights: [PaperContext.Highlight] = [],
-                    images: [ChatContent] = [], imageNames: [String] = [],
+                    images: [ChatContent] = [], imageNames: [String] = [], viewingPage: Int? = nil,
                     model: ClaudeModel? = .default, effort: ClaudeEffort? = nil) {
             // 사진은 질문 글 바로 앞에 둔다(첫 질문이면 PDF 다음).
-            var first = context.firstContent(question: question, selection: selection, highlights: highlights)
+            var first = context.firstContent(question: question, selection: selection, highlights: highlights,
+                                             viewingPage: viewingPage)
             first.insert(contentsOf: images, at: max(0, first.count - 1))
             var user = ChatMessage(role: .user, text: question, selection: selection.map { .init(page: $0.page, text: $0.text) })
             user.images = imageNames.isEmpty ? nil : imageNames
             self.init(key: key, contextHash: context.contextHash,
                       firstInput: first,
                       firstPages: context.fullySentPages,
-                      followUpInput: images + [.text(PaperContext.followUp(question: question, selection: selection, highlights: highlights))],
+                      followUpInput: images + [.text(PaperContext.followUp(question: question, selection: selection,
+                                                                           highlights: highlights, viewingPage: viewingPage))],
                       userMessage: user,
                       model: model, effort: effort, context: context)
+            self.viewingPage = viewingPage
         }
     }
 
@@ -159,6 +166,8 @@ public final class ChatTurn: @unchecked Sendable {
     }
 
     private var startedAt = Date()
+    /// 이번 질문에만 앞에 붙일 것(보고 있는 쪽).
+    private var extraInput: [ChatContent] = []
 
     public func start() {
         startedAt = Date()
@@ -170,6 +179,12 @@ public final class ChatTurn: @unchecked Sendable {
             fresh.createdAt = session?.createdAt ?? fresh.createdAt
             session = fresh
             startedFresh = true
+        }
+        // 보고 있는 쪽이 아직 보내지 않은 쪽(부록 등)이면 그 쪽을 앞에 붙여 보낸다.
+        if let page = request.viewingPage, let context = request.context, !session!.sentPages.contains(page),
+           let extra = context.viewingPageContent(page) {
+            extraInput = extra
+            session!.sentPages = (session!.sentPages + [page]).sorted()
         }
         session!.messages.append(request.userMessage)
         session!.lastUsedAt = Date()
@@ -191,7 +206,7 @@ public final class ChatTurn: @unchecked Sendable {
                                            model: request.model, effort: request.effort,
                                            systemPromptFile: systemPrompt)
         let options = ClaudeRun.Options(executable: env.executable, arguments: args,
-                                        input: ChatInput.jsonLine(input ?? (fresh ? request.firstInput : request.followUpInput)),
+                                        input: ChatInput.jsonLine(input ?? (extraInput + (fresh ? request.firstInput : request.followUpInput))),
                                         workingDirectory: env.workingDirectory, environment: env.processEnvironment,
                                         firstOutputTimeout: env.firstOutputTimeout, stallTimeout: env.stallTimeout,
                                         killGrace: env.killGrace)

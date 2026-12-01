@@ -158,6 +158,15 @@ final class ClaudePanel: NSViewController {
     private let displayName: String
     /// 지금 보이는 PDF(파일이 없을 때만 쓴다).
     private let currentPDF: () -> PDFDocument?
+    /// 리더가 알려 주는, 지금 화면에 보이는 쪽(1부터).
+    var currentPage: () -> Int? = { nil }
+    /// 입력 상자 아래 줄 왼쪽: 질문에 붙을 쪽 "p.5". 눌러서 켜고 끈다.
+    private let pageButton = NSButton()
+    private static let includePageKey = "claudeIncludeViewingPage"
+    private var includePage: Bool {
+        get { UserDefaults.standard.object(forKey: Self.includePageKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Self.includePageKey) }
+    }
     /// 답의 (p.N)을 누르면 그 쪽으로 간다.
     var onGoToPage: ((Int) -> Void)? {
         get { conversation.onGoToPage }
@@ -321,7 +330,12 @@ final class ClaudePanel: NSViewController {
         attachmentRow.spacing = 8
         attachmentRow.alignment = .centerY
         attachmentRow.translatesAutoresizingMaskIntoConstraints = false
-        for sub in [attachmentRow, inputScroll, modelButton, sendButton] as [NSView] { inputCard.addSubview(sub) }
+        pageButton.isBordered = false
+        pageButton.imagePosition = .imageLeading
+        pageButton.target = self
+        pageButton.action = #selector(togglePage(_:))
+        pageButton.translatesAutoresizingMaskIntoConstraints = false
+        for sub in [attachmentRow, inputScroll, pageButton, modelButton, sendButton] as [NSView] { inputCard.addSubview(sub) }
 
         for sub in [header, conversation, emptyView, connectView, activity, instructionsButton, inputCard] as [NSView] { view.addSubview(sub) }
         attachmentHeight = attachmentRow.heightAnchor.constraint(equalToConstant: 0)
@@ -363,11 +377,14 @@ final class ClaudePanel: NSViewController {
             sendButton.heightAnchor.constraint(equalToConstant: 28),
             modelButton.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor),
             modelButton.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -8),
-            modelButton.leadingAnchor.constraint(greaterThanOrEqualTo: inputCard.leadingAnchor, constant: 8),
+            pageButton.leadingAnchor.constraint(equalTo: inputCard.leadingAnchor, constant: 12),
+            pageButton.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor),
+            modelButton.leadingAnchor.constraint(greaterThanOrEqualTo: pageButton.trailingAnchor, constant: 8),
         ])
         self.view = view
         settingsChanged()
         updateSendButton()
+        updatePageButton()
     }
 
     /// 패널을 열 때: 연결하지 않았으면 연결 화면, 했으면 입력창에 포커스.
@@ -541,6 +558,34 @@ final class ClaudePanel: NSViewController {
 
     @objc private func editInstructions(_ sender: Any?) {
         show(InstructionsController(), from: instructionsButton, edge: .maxY)
+    }
+
+    // MARK: 보고 있는 쪽
+
+    /// 리더에서 쪽을 넘길 때 부른다.
+    func viewingPageChanged() {
+        guard isViewLoaded else { return }
+        updatePageButton()
+    }
+
+    private func updatePageButton() {
+        guard let page = currentPage() else { pageButton.isHidden = true; return }
+        pageButton.isHidden = false
+        let on = includePage
+        let color: NSColor = on ? .secondaryLabelColor : .tertiaryLabelColor
+        pageButton.image = NSImage(systemSymbolName: on ? "doc.text" : "doc", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+        pageButton.contentTintColor = color
+        var attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: color]
+        if !on { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        pageButton.attributedTitle = NSAttributedString(string: " p.\(page)", attributes: attrs)
+        pageButton.toolTip = on ? "Claude knows you are looking at page \(page). Click to stop sending it."
+                                : "Click to tell Claude which page you are looking at."
+    }
+
+    @objc private func togglePage(_ sender: Any?) {
+        includePage.toggle()
+        updatePageButton()
     }
 
     // MARK: 입력
@@ -757,6 +802,7 @@ final class ClaudePanel: NSViewController {
         let names = images.compactMap { saveImage($0) }
         let request = ChatTurn.Request(key: key, context: context, question: question,
                                        images: images.map { .image($0.data, mediaType: $0.mediaType) }, imageNames: names,
+                                       viewingPage: includePage ? currentPage() : nil,
                                        model: ClaudeShared.model, effort: ClaudeShared.effort)
         let turn = ChatTurn(request: request, environment: .init(executable: executable, instructions: ClaudeShared.instructions), store: store,
                             onText: { [weak self] in self?.stream($0) },
@@ -971,9 +1017,31 @@ final class ChatInputView: NSTextView {
     var onImages: (([NSImage]) -> Void)?
     var placeholder = ""
 
+    /// ⌘V가 읽을 클립보드(검사에서 바꾼다).
+    var pasteboard: NSPasteboard = .general
+
     /// ⌘V: 사진이 있으면(스크린샷 복사 등) 글 대신 사진으로 붙인다.
     override func paste(_ sender: Any?) {
-        if let images = Self.images(from: .general) { onImages?(images) } else { super.paste(sender) }
+        if let images = Self.images(from: pasteboard) { onImages?(images) } else { super.paste(sender) }
+    }
+
+    /// 글자 전용 칸이라 클립보드에 사진만 있으면 NSTextView가 Paste를 꺼 버린다. 사진이 있으면 켜 둔다.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), Self.images(from: pasteboard) != nil { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    // 사진 파일·사진을 끌어다 놓기
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes + [.fileURL, .png, .tiff]
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        Self.images(from: sender.draggingPasteboard) != nil ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        Self.images(from: sender.draggingPasteboard) != nil ? .copy : super.draggingUpdated(sender)
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -981,16 +1049,21 @@ final class ChatInputView: NSTextView {
         return super.performDragOperation(sender)
     }
 
-    private static func images(from pasteboard: NSPasteboard) -> [NSImage]? {
-        // 파일(사진 파일을 복사·끌기)
+    static func images(from pasteboard: NSPasteboard) -> [NSImage]? {
+        // 파일(사진 파일을 Finder에서 복사·끌기)
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true,
                 .urlReadingContentsConformToTypes: ["public.image"]]) as? [URL], !urls.isEmpty {
             let images = urls.compactMap(NSImage.init(contentsOf:))
             return images.isEmpty ? nil : images
         }
-        // 글이 함께 있으면(웹에서 복사한 글 등) 글을 붙인다.
-        if pasteboard.string(forType: .string) != nil { return nil }
-        guard let images = pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage], !images.isEmpty else { return nil }
+        guard pasteboard.canReadObject(forClasses: [NSImage.self], options: nil),
+              let images = pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage], !images.isEmpty else { return nil }
+        // 글도 함께 있으면 글을 붙인다(웹·문서에서 복사한 글은 그림 표현이 같이 오기도 한다).
+        // 다만 브라우저의 '이미지 복사'처럼 글이 주소 한 줄뿐이면 사진으로 본다.
+        if let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+           !(text.hasPrefix("http") && !text.contains(" ") && !text.contains("\n")) {
+            return nil
+        }
         return images
     }
 
@@ -1022,6 +1095,19 @@ final class ChatInputView: NSTextView {
 
 /// 화면에 창을 띄우지 않고 패널을 그림으로 그린다(pmcheck에서 모양 확인용).
 public enum ClaudePanelPreview {
+    /// 검사용: 이 클립보드로 입력 칸의 Paste가 켜지는지, 누르면 사진 몇 장이 붙는지.
+    public static func pasteForCheck(_ pasteboard: NSPasteboard) -> (enabled: Bool, images: Int) {
+        let input = ChatInputView(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        input.isRichText = false
+        input.pasteboard = pasteboard
+        var count = 0
+        input.onImages = { count = $0.count }
+        let item = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        let enabled = input.validateUserInterfaceItem(item)
+        input.paste(nil)
+        return (enabled, count)
+    }
+
     /// 모델 고르기 창, 설명 창을 그림으로.
     public static func renderPopovers(dark: Bool) -> [String: Data] {
         ClaudeShared.account = ClaudeAuthStatus(loggedIn: true, email: "me@example.com", subscription: "team")
@@ -1066,6 +1152,7 @@ public enum ClaudePanelPreview {
         ClaudeShared.account = ClaudeAuthStatus(loggedIn: true, email: "me@example.com", subscription: "team")
         defer { ClaudeShared.connected = wasConnected }
         let panel = ClaudePanel(fileURL: { fileURL }, displayName: "paper", store: store) { nil }
+        panel.currentPage = { 5 }
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

@@ -30,7 +30,9 @@ if CommandLine.arguments.count > 5, CommandLine.arguments[1] == "--claude-ask" {
     var done: ChatTurn.Outcome?
     let started = Date()
     var firstText: TimeInterval?
-    let turn = ChatTurn(request: .init(key: a[2], context: ctx, question: a[5], model: ClaudeModel(rawValue: a[3])),
+    // 7번째 인자: 보고 있는 쪽(선택)
+    let viewing = a.count > 6 ? Int(a[6]) : nil
+    let turn = ChatTurn(request: .init(key: a[2], context: ctx, question: a[5], viewingPage: viewing, model: ClaudeModel(rawValue: a[3])),
                         environment: .init(executable: exe, workingDirectory: work),
                         store: ChatSessionStore(url: work.appendingPathComponent("sessions.json")),
                         onText: { _ in if firstText == nil { firstText = Date().timeIntervalSince(started) } },
@@ -2200,6 +2202,23 @@ do {
     check(ChatInput.jsonLine([.image(Data([1]), mediaType: "image/png")]).contains(#""type":"image","source":{"#)
           || ChatInput.jsonLine([.image(Data([1]), mediaType: "image/png")]).contains(#""type":"image""#), "Claude 사진: stream-json image 블록")
 
+    // ⌘V 사진 붙여넣기: 사진만 있으면 Paste가 켜지고 사진이 붙는다. 글이면 글로, 이미지 복사(사진+주소)는 사진으로
+    do {
+        let pb = NSPasteboard(name: NSPasteboard.Name("quillo-pmcheck-paste"))
+        let shot = NSImage(size: NSSize(width: 40, height: 30), flipped: false) { r in NSColor.systemRed.setFill(); r.fill(); return true }
+        pb.clearContents(); pb.writeObjects([shot])
+        let onlyImage = ClaudePanelPreview.pasteForCheck(pb)
+        pb.clearContents(); pb.setString("plain text", forType: .string)
+        let onlyText = ClaudePanelPreview.pasteForCheck(pb)
+        pb.clearContents(); pb.writeObjects([shot]); pb.setString("https://example.com/fig1.png", forType: .string)
+        let browserImage = ClaudePanelPreview.pasteForCheck(pb)
+        pb.clearContents(); pb.writeObjects([shot]); pb.setString("a sentence copied from a document", forType: .string)
+        let docText = ClaudePanelPreview.pasteForCheck(pb)
+        check(onlyImage == (true, 1) && onlyText.images == 0 && browserImage.images == 1 && docText.images == 0,
+              "Claude 사진: ⌘V 켜짐·사진 붙음, 글은 글로 (\(onlyImage), \(onlyText), \(browserImage), \(docText))")
+        pb.releaseGlobally()
+    }
+
     check(ClaudeModel.displayName(of: "claude-sonnet-5-5") == "Sonnet 5.5" && ClaudeModel.displayName(of: "claude-opus-5-5[1m]") == "Opus 5.5"
           && ClaudeModel.displayName(of: "sonnet") == nil, "Claude 모델 이름: ID → 'Sonnet 5.5'")
     let effortHome = claudeDir.appendingPathComponent("effort-home")
@@ -2384,6 +2403,34 @@ do {
         check(r2.relinked == 0 && r2.newFiles == ["A/other.pdf"] && a3 == ["A/three.pdf"],
               "Finder: 지우고 다른 논문을 받으면 붙이지 않음")
     } catch { check(false, "Finder 이름 바꾸기 판정: \(error)") }
+
+    // 보고 있는 쪽: 질문에 <viewing page="N"/>를 붙이고, 아직 안 보낸 쪽이면 그 쪽 PDF를 함께 보낸다
+    do {
+        check(PaperContext.followUp(question: "이 그림?", viewingPage: 6) == "<viewing page=\"6\"/>\n질문: 이 그림?",
+              "Claude 보고 있는 쪽: 질문에 붙음")
+        try? FileManager.default.removeItem(at: log)
+        try "".write(to: known, atomically: true, encoding: .utf8)
+        let vstore = ChatSessionStore(url: claudeDir.appendingPathComponent("viewing/sessions.json"))
+        func askViewing(_ q: String, page: Int?) -> ChatTurn.Outcome? {
+            var out: ChatTurn.Outcome?
+            let t = ChatTurn(request: .init(key: "paper-view", context: pctx, question: q, viewingPage: page),
+                             environment: .init(executable: fake, workingDirectory: turnEnv.workingDirectory,
+                                                processEnvironment: env("ok"), firstOutputTimeout: 5, stallTimeout: 5),
+                             store: vstore, onText: { _ in }, onDone: { out = $0 })
+            t.start()
+            wait(10) { out != nil }
+            return out
+        }
+        _ = askViewing("본문 질문", page: 2)       // 본문 쪽: 따로 붙이지 않음
+        _ = askViewing("부록 그림?", page: 6)      // 부록 쪽: 그 쪽 PDF를 붙임
+        _ = askViewing("또 부록", page: 6)        // 이미 보낸 쪽: 다시 안 붙임
+        let vl = logLines()
+        let docCount = { (line: String) in line.components(separatedBy: #""type":"document""#).count - 1 }
+        check(vl.count == 3 && docCount(vl[0][2]) == 1 && vl[0][2].contains(#"<viewing page=\"2\"/>"#)
+              && docCount(vl[1][2]) == 1 && vl[1][2].contains("the page the reader has on screen") && vl[1][2].contains(#"<viewing page=\"6\"/>"#)
+              && docCount(vl[2][2]) == 0 && vstore.session(for: "paper-view")?.sentPages == [1, 2, 3, 4, 6],
+              "Claude 보고 있는 쪽: 안 보낸 쪽(부록)만 한 번 붙여 보냄")
+    }
 
     // system.md: 작업 폴더에 쓰고 내용이 같으면 다시 쓰지 않음
     let sysURL = try ClaudeSystemPrompt.install(in: claudeDir)
