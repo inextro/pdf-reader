@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- New: Ask Claude about the text you select. Select text in a PDF and ask in the Claude panel; the selection is sent
+  with your question and shown above it. With highlight mode on, hold `C` while dragging to select without
+  highlighting. While text is selected, the corner of the question box shows it instead of the page number; click it
+  to deselect. The selection is cleared after you ask.
+
 ## 1.2.0
 
 - New: Claude knows which page you are looking at. Ask about "this figure" or "this table" and Claude looks at the

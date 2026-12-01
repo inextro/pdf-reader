@@ -53,7 +53,8 @@ standard annotations, so they show up in PDF Expert on iPad and in other PDF rea
 - **Ask Claude about the paper.** `⌘K` opens a chat panel on the right. It uses Claude Code on this Mac with your
   Claude plan (no API key). Claude reads the paper's pages as a PDF, so it understands tables, figures, and
   equations; answers show formulas and tables, and page references such as (p.4) jump to that page. Claude knows
-  the page you are looking at, so "this figure" means the one on screen. Paste images into the question, pick the
+  the page you are looking at, so "this figure" means the one on screen, and selected text (hold `C` while dragging
+  to select without highlighting) is sent with your question. Paste images into the question, pick the
   model and effort, and write **Instructions for Claude** that apply to every paper.
   Requires [Claude Code](https://claude.com/claude-code); conversations unused for 30 days are deleted.
 - **Customizable keyboard shortcuts** in **Settings → Reader** (`⌘,`).
@@ -199,6 +200,7 @@ Reader shortcuts, except `Space`, `T`, and `Esc`, can be changed in **Settings �
 | Toggle eraser mode / turn it off | `⇧⌘E` / `Esc` |
 | Translate while dragging | hold `T` |
 | Translate the selection | `⌘T` |
+| Select without highlighting (to ask Claude) | hold `C` while dragging |
 | Find / next / previous result | `⌘F` / `⌘G` or `Return` / `⇧⌘G` or `⇧Return` |
 | Show or hide the sidebar | `⌘B` |
 | Show or hide the Claude panel | `⌘K` |
