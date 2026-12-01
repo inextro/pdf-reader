@@ -131,7 +131,7 @@ you have no unsaved edits, Quillo reloads it.
 
 Requires macOS 14 (Sonoma) or later. Runs natively on Apple Silicon and Intel Macs.
 
-1. Download `Quillo-<version>.zip` from the [latest release](https://github.com/inextro/pdf-reader/releases/latest).
+1. Download `Quillo-<version>.zip` from the [latest release](https://github.com/inextro/quillo/releases/latest).
 2. Unzip it and move `Quillo.app` to your Applications folder.
 3. The app is not notarized by Apple, so macOS blocks it the first time. Open it once, then go to
    **System Settings → Privacy & Security** and click **Open Anyway**.
@@ -141,14 +141,14 @@ Requires macOS 14 (Sonoma) or later. Runs natively on Apple Silicon and Intel Ma
 ### Install with a coding agent
 
 If you use Claude Code or another coding agent, you can ask it to "install Quillo from
-github.com/inextro/pdf-reader". These are the steps for the agent. They need only the macOS command line tools
+github.com/inextro/quillo". These are the steps for the agent. They need only the macOS command line tools
 (`curl`, `ditto`), not `gh`.
 
 ```sh
 # 1. Download the latest release and unzip it into a new, empty folder.
 DIR="$(mktemp -d)"
 cd "$DIR"
-url="$(curl -fsSL https://api.github.com/repos/inextro/pdf-reader/releases/latest \
+url="$(curl -fsSL https://api.github.com/repos/inextro/quillo/releases/latest \
   | grep -o "https://[^\"]*/Quillo-[0-9.]*\.zip" | head -1)"
 curl -fsSL -o Quillo.zip "$url"
 ditto -x -k Quillo.zip .

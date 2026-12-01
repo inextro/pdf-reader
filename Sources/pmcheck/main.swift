@@ -619,7 +619,7 @@ func sha256(_ url: URL) -> String {
 let goodZip = makeAppZip(version: "9.9.9", name: "good")
 let libraryZip = makeAppZip(version: "9.9.9", bundleID: "com.inextro.paperlibrary", name: "library", appName: "PaperLibrary")
 let releaseJSON = """
-{"tag_name": "v9.9.9", "html_url": "https://github.com/inextro/pdf-reader/releases/tag/v9.9.9",
+{"tag_name": "v9.9.9", "html_url": "https://github.com/inextro/quillo/releases/tag/v9.9.9",
  "body": "- New: something\\n\\n---\\nDownload `PaperMark-9.9.9.zip`, unzip, and move it.",
  "assets": [{"name": "PaperMark-9.9.9.zip", "browser_download_url": "\(goodZip.absoluteString)", "digest": "\(sha256(goodZip))"},
             {"name": "PaperLibrary-9.9.9.zip", "browser_download_url": "\(libraryZip.absoluteString)", "digest": "\(sha256(libraryZip))"}]}

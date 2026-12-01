@@ -4,7 +4,7 @@ import Foundation
 /// GitHub 최신 릴리스를 확인하고, 내려받은 zip의 앱으로 지금 앱을 바꾼다.
 /// 앱이 직접 받은 파일에는 quarantine이 붙지 않아서 바꾼 앱을 열 때 Gatekeeper 확인이 다시 뜨지 않는다.
 public enum Updates {
-    public static let latestReleaseURL = URL(string: "https://api.github.com/repos/inextro/pdf-reader/releases/latest")!
+    public static let latestReleaseURL = URL(string: "https://api.github.com/repos/inextro/quillo/releases/latest")!
 
     public struct Release: Decodable, Equatable {
         public struct Asset: Decodable, Equatable {
