@@ -8,7 +8,7 @@ Quillo는 Zotero를 대체하는 정민 전용 macOS 논문 서재 + 내장 PDF 
 - 제품 원칙과 하지 않을 것: [harness/product.md](harness/product.md)
 - 기능을 바꾸기 전에 해당 영역 명세를 읽는다: [harness/features/](harness/features/)
 - 동작이 바뀌면 명세도 같은 커밋에서 고친다. 명세와 다르게 만들어야 하면 먼저 정민에게 묻는다.
-- 문서 쓰는 규칙과 표시(`[정민]`·`[가정]`·`[미확인]`): [harness/README.md](harness/README.md)
+- 문서 쓰는 규칙과 표시(`[결정]`·`[가정]`·`[미확인]`): [harness/README.md](harness/README.md)
 
 ## 코드 지도
 

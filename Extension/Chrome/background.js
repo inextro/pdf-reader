@@ -350,9 +350,25 @@ async function runTasks() {
   }
 }
 
+// Quillo가 업데이트되며 확장 파일을 새것으로 바꿨으면 스스로 다시 불러온다(Chrome의 Reload를 누르지 않아도 되게).
+// 디스크의 manifest.json과 지금 불러와 있는 manifest의 version_name(빌드 때 넣는 파일 지문)을 비교한다.
+// 저장이나 DBLP 조회가 진행 중이면 끝난 뒤 다음 알람 때 한다.
+async function reloadIfUpdated() {
+  const loaded = chrome.runtime.getManifest().version_name;
+  if (!loaded || tasksRunning || [...jobs.values()].some((job) => job.phase === 'saving')) return;
+  try {
+    const onDisk = await (await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })).json();
+    if (onDisk.version_name && onDisk.version_name !== loaded) chrome.runtime.reload();
+  } catch {
+    // 파일을 바꾸는 도중이면 다음 알람 때 다시 본다.
+  }
+}
+
 chrome.alarms.create('quillo-tasks', { periodInMinutes: 1 });
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'quillo-tasks') runTasks();
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== 'quillo-tasks') return;
+  await reloadIfUpdated();
+  runTasks();
 });
 
 async function finish(tab, item) {

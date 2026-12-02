@@ -80,7 +80,12 @@ Quits the test app by bundle ID (never by name, so the real Quillo is safe), rem
 LaunchServices entry, and keeps `$TMPDIR/quillo-verify/evidence`. Test data stays until the next `launch.sh` wipes it.
 Run it after every run, including failed ones.
 
+## Journeys
+
+`journeys/<area>.sh` runs a whole area end to end (launch, checks, cleanup) and exits non-zero on any FAIL.
+- `journeys/connector-library.sh`: Chrome extension save path and workspace library rules.
+
 ## Helpers
 
 All in `scripts/`, executable, sourced settings in `common.sh` (paths, ports, bundle ID):
-`launch.sh`, `doctor.sh`, `api.sh`, `db.sh`, `evidence.sh`, `cleanup.sh`.
+`launch.sh`, `doctor.sh`, `api.sh`, `db.sh`, `evidence.sh`, `cleanup.sh`, `sample-pdf.py <out.pdf> "<title>"`.

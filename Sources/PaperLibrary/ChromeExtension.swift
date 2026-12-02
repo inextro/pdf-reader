@@ -13,24 +13,26 @@ enum ChromeExtension {
             .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
     }
 
-    /// 켤 때: 복사해 둔 확장이 있고 앱에 든 것과 다르면 바꿔 둔다(Chrome에서는 Reload만 누르면 된다). 바꿨으면 true.
+    /// 켤 때: 복사해 둔 확장이 있고 앱에 든 것과 다르면 바꿔 둔다. 새 확장(1.3.0부터)은 바뀐 파일을 보고 스스로 다시 불러온다.
+    /// 그 기능이 없던 옛 확장을 바꿨으면 true: 이번 한 번은 Chrome에서 Reload를 눌러야 한다.
     @discardableResult
     static func refresh() -> Bool {
         guard FileManager.default.fileExists(atPath: installedURL.path), let bundled = bundledURL, !same(bundled, installedURL) else { return false }
+        let reloadsItself = reloadsItself(installedURL)
         do {
             try copy(from: bundled)
-            return true
+            return !reloadsItself
         } catch {
             NSLog("%@", "PaperLibrary: could not update the Chrome extension: \(error)")
             return false
         }
     }
 
-    /// 앱 업데이트로 확장 파일이 바뀌었을 때: Chrome이 새 파일을 읽도록 Reload를 눌러 달라고 한다.
+    /// 스스로 다시 불러오지 못하는 옛 확장을 바꿨을 때(한 번뿐): Chrome이 새 파일을 읽도록 Reload를 눌러 달라고 한다.
     static func announceUpdate(in window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = "The Chrome extension was updated"
-        alert.informativeText = "Open chrome://extensions and click Reload (↻) on Save to Quillo to start using the new version."
+        alert.informativeText = "Open chrome://extensions and click Reload (↻) on Save to Quillo once. From now on the extension updates itself."
         alert.addButton(withTitle: "Open Chrome Extensions")
         alert.addButton(withTitle: "Later")
         let run = { (response: NSApplication.ModalResponse) in
@@ -74,7 +76,7 @@ enum ChromeExtension {
             2. Click Load unpacked and choose the ChromeExtension folder. Its path is on the clipboard: press ⌘⇧G in the dialog and paste.
             3. Pin “Save to Quillo” from the puzzle icon.
 
-            Keep Quillo running while you save papers. After Quillo updates, click Reload on the extension in Chrome.
+            Keep Quillo running while you save papers. When Quillo updates, the extension reloads itself within a minute.
             """
         alert.addButton(withTitle: "Open Chrome Extensions")
         alert.addButton(withTitle: "Show Folder")
@@ -103,6 +105,13 @@ enum ChromeExtension {
         try fm.createDirectory(at: installedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: installedURL.path) { try fm.removeItem(at: installedURL) }
         try fm.copyItem(at: bundled, to: installedURL)
+    }
+
+    /// 스스로 다시 불러오는 확장인가: 빌드가 manifest에 version_name(파일 지문)을 넣은 확장만 그렇게 한다.
+    private static func reloadsItself(_ root: URL) -> Bool {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("manifest.json")),
+              let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return manifest["version_name"] is String
     }
 
     /// 두 폴더의 파일 목록과 내용이 같은가.

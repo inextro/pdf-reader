@@ -47,6 +47,11 @@ if [ "$TEST" = 1 ]; then
 fi
 cp "$RES/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp -R Extension/Chrome "$APP/Contents/Resources/ChromeExtension"
+# 확장 파일 내용의 지문을 version_name에 넣는다. 설치된 확장이 디스크의 manifest와 자기 version_name을 비교해
+# 다르면(앱이 새 파일로 바꿨으면) 스스로 다시 불러온다(background.js의 reloadIfUpdated).
+EXT="$APP/Contents/Resources/ChromeExtension"
+EXT_HASH=$(cd "$EXT" && find . -type f ! -name manifest.json ! -name '.*' | LC_ALL=C sort | xargs shasum | shasum | cut -c1-12)
+plutil -replace version_name -string "$(plutil -extract version raw "$EXT/manifest.json")+$EXT_HASH" "$EXT/manifest.json"
 # 리더 Claude 패널의 대화 화면(marked + KaTeX). 네트워크 없이 앱 안에서 그린다.
 cp -R Resources/ClaudeWeb "$APP/Contents/Resources/ClaudeWeb"
 codesign --force --sign - "$APP"

@@ -16,6 +16,8 @@ Spec: `harness/features/chrome-extension.md` (save, Move here, Add as reference)
 
 ## Driving it with verify scripts
 
+The whole journey is scripted: `journeys/connector-library.sh` (launch, 14 checks, relaunch, cleanup; prints PASS/FAIL, writes `results.txt` into the evidence folder). The steps below are the manual version.
+
 Preconditions: `scripts/doctor.sh` passes. Fresh launch: no items, no collections.
 
 - **Save.** `scripts/api.sh POST /save '{"url":"https://example.org/verify-paper","title":"Verify Paper","meta":[["citation_title","A Verification Paper for Quillo"],["citation_author","Doe, Jane"],["citation_publication_date","2024"]]}'`.
@@ -28,4 +30,7 @@ Preconditions: `scripts/doctor.sh` passes. Fresh launch: no items, no collection
 
 - The saved title is normalized (`A verification paper for quillo`). Assert on the response and DB, not on the input string.
 - `save` runs metadata lookup; with only meta tags and an example.org URL it returns at once. A real DOI or arXiv URL makes network calls and can take seconds.
-- `reference` and `attach` are not driven yet. `attach` needs a PDF URL the app can download or `/attach-file` with a local path.
+- `attach` takes the raw PDF bytes (`Content-Type: application/pdf`, `?id=`), as background.js sends them; `scripts/sample-pdf.py` makes a one-page PDF.
+- Without an `archive` folder in the workspace, a new PDF lands in the workspace root.
+- The extension folder in App Support is created by Install Chrome Extension…, not at launch; launch only refreshes an existing copy.
+- `allowReferences` is read on each request, so `defaults write com.inextro.paperlibrary.test allowReferences -bool false` takes effect without relaunch.
