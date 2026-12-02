@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1
+
+- Fixed: The citation preview no longer spills over the sidebar or the Claude panel when the link is near the edge of
+  the page, and the first line of the reference is no longer cut off.
+- Fixed: Double-clicking a paper sometimes did nothing when its PDF had been opened before the Quillo window was
+  ready. It now opens in a tab.
+- Changed: The project moved to github.com/inextro/quillo. Updates keep working from older versions.
+
 ## 1.3.0
 
 - New: Ask Claude about the text you select. Select text in a PDF and ask in the Claude panel; the selection is sent
