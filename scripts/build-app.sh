@@ -41,6 +41,9 @@ if [ "$TEST" = 1 ]; then
     -c "Set :CFBundleName $NAME Test" "$APP/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $NAME Test" "$APP/Contents/Info.plist" 2>/dev/null \
     || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $NAME Test" "$APP/Contents/Info.plist"
+  # 시험 앱이 paperlibrary:// 링크(크롬 확장이 Quillo를 켤 때 씀)와 PDF 열기를 가로채지 않게 뺀다.
+  /usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$APP/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Delete :CFBundleDocumentTypes" "$APP/Contents/Info.plist" 2>/dev/null || true
 fi
 cp "$RES/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp -R Extension/Chrome "$APP/Contents/Resources/ChromeExtension"
