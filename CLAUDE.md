@@ -40,7 +40,8 @@ Quillo는 Zotero를 대체하는 정민 전용 macOS 논문 서재 + 내장 PDF 
 
 - 확인용은 늘 `--dev`. universal release 빌드는 배포 때만(맥이 뜨거워진다).
 - 실행 중인 Quillo에 설치할 때: osascript로 끄기 → `--dev --install` → `open -g`로 다시 켜기.
-- 시험 앱을 쓰는 동안은 실제 Quillo를 꺼야 한다(같은 포트). 끝나면 `build/Quillo Test.app`을 지우고 `lsregister -u`로 등록을 푼다.
+- 화면 동작 확인은 프로젝트 스킬 `/verify`(시험 앱을 조작해 증거를 남긴다). 아직 없거나 낡았으면 `/create-verification-skill`, `/maintain-verification-skill`. 출처는 `.claude/skills/README.md`.
+- 시험 앱은 커넥터 포트 23121을 써서 실제 Quillo(23120)와 동시에 켤 수 있다. 끝나면 `build/Quillo Test.app`을 지우고 `lsregister -u`로 등록을 푼다.
 
 ## 버전과 배포
 

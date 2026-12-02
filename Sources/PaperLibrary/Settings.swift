@@ -1,4 +1,5 @@
 import Foundation
+import PaperMarkCore
 import PaperMarkLibrary
 
 /// 브라우저 확장으로 논문을 넣을 때 쓰는 설정(UserDefaults). 설정 창에서 고친다.
@@ -63,8 +64,10 @@ enum Settings {
         set { defaults.set(newValue, forKey: "lastPublishedCheck") }
     }
 
-    /// 확장이 찾아오는 포트. 확장의 background.js와 맞춰야 한다. 숨은 설정 `connectorPort`는 시험용.
+    /// 확장이 찾아오는 포트. 확장의 background.js와 맞춰야 한다. 숨은 설정 `connectorPort`로 바꿀 수 있다.
+    /// 시험 앱은 23121을 써서 실제 Quillo(23120)와 동시에 켤 수 있다. 확장은 23120으로만 보내므로 시험 앱에는 저장되지 않는다.
     static var connectorPort: UInt16 {
-        UInt16(exactly: defaults.integer(forKey: "connectorPort")).flatMap { $0 == 0 ? nil : $0 } ?? 23120
+        UInt16(exactly: defaults.integer(forKey: "connectorPort")).flatMap { $0 == 0 ? nil : $0 }
+            ?? (AppData.isTestBuild ? 23121 : 23120)
     }
 }
