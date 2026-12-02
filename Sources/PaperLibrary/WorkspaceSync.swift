@@ -3,7 +3,7 @@ import CoreServices
 import PaperMarkLibrary
 
 /// workspace(라이브러리 폴더)와 DB를 맞춘다. 켤 때와 폴더가 바뀔 때(FSEvents) 맞추고,
-/// 컬렉션 편집·논문 옮기기를 파일과 함께 한다(docs/library-design.md §10).
+/// 컬렉션 편집·논문 옮기기를 파일과 함께 한다(harness/design/library-design.md §10).
 extension LibraryStore {
     static let newFilesDidChange = Notification.Name("LibraryStoreNewFilesDidChange")
 

@@ -234,7 +234,7 @@ Needs the Xcode Command Line Tools (`xcode-select --install`). Full Xcode is not
 ./scripts/build-app.sh --install        # also copy it to ~/Applications
 ./scripts/build-app.sh --zip            # also create build/Quillo-<version>.zip (and PaperLibrary-<version>.zip)
 ./scripts/build-app.sh --dev --install  # quick arm64 debug build for trying changes
-swift run pmcheck /tmp/pmcheck          # run the annotation and library checks
+./scripts/check.sh                      # build, then run pmcheck and the Chrome extension tests
 ```
 
 To publish a release, bump `CFBundleShortVersionString` in `Resources/PaperLibrary/Info.plist`, add a matching
