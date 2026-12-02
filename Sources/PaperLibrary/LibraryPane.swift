@@ -14,7 +14,11 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
     private let addPopover = NSPopover()
     /// 정보 패널 버튼. 기본 아이콘(sidebar.right)은 왼쪽 사이드바 버튼을 뒤집은 모양이라 구별되는 info 아이콘을 쓴다.
     private let infoToggleItem = NSToolbarItem(itemIdentifier: .init("toggleInfo"))
-    private var newFilesSheet: NewFilesSheet?
+    /// Recently Deleted를 고르면 서재 표 대신 보인다.
+    private let trashView = TrashListView()
+    /// Not in Library를 고르면 서재 표 대신 보인다.
+    private let newFilesView = NewFilesListView()
+    private let mainView = NSView()
     private var infoItem: NSSplitViewItem!
     /// 고른 논문이 없어 정보 패널을 접었다. 다시 고르면 편다(사용자가 직접 접은 것은 그대로 둔다).
     /// 정보 패널을 펴는 것은 고른 논문이 바뀔 때만이다(내용만 바뀌었을 때는 정보 버튼으로 접은 상태를 둔다).
@@ -30,7 +34,14 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
         sidebarItem.minimumThickness = SharedSidebarWidth.minimum
         sidebarItem.maximumThickness = SharedSidebarWidth.maximum
         split.addSplitViewItem(sidebarItem)
-        split.addSplitViewItem(NSSplitViewItem(viewController: Self.controller(for: libraryView)))
+        for view in [libraryView, trashView, newFilesView] as [NSView] {
+            view.frame = mainView.bounds
+            view.autoresizingMask = [.width, .height]
+            mainView.addSubview(view)
+        }
+        trashView.isHidden = true
+        newFilesView.isHidden = true
+        split.addSplitViewItem(NSSplitViewItem(viewController: Self.controller(for: mainView)))
         // 오른쪽 정보 패널. 툴바 버튼이나 View > Show Inspector(⌥⌘I)로 접고 편다.
         infoItem = NSSplitViewItem(inspectorWithViewController: Self.controller(for: infoView))
         infoItem.minimumThickness = 280
@@ -75,9 +86,12 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
 
         sidebar.onSelect = { [weak self] in
             self?.libraryView.filter = $0
+            self?.showList(for: $0)
             LibraryStore.shared.selectedCollection = if case .collection(let id) = $0 { id } else { nil }
         }
-        sidebar.onNewFiles = { [weak self] in self?.showNewFiles() }
+        NotificationCenter.default.addObserver(forName: LibraryStore.showTrash, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showTrash() }
+        }
         infoView.onShowDuplicates = { [weak self] ids in
             guard let self else { return }
             // 검색어가 있으면 범위와 관계없이 찾으므로, 사이드바만 바꾸고 표에서 함께 고른다.
@@ -85,15 +99,40 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
             self.libraryView.select(itemIDs: ids)
         }
         libraryView.onSelectionChange = { [weak self] in
+            guard self?.libraryView.isHidden == false else { return }
             self?.infoView.show($0)
             self?.updateInfoPanel(selection: Set($0.map(\.id)))
         }
         libraryView.onCountChange = { [weak self] count in
+            guard self?.libraryView.isHidden == false else { return }
             self?.windowSubtitle = "\(count) item\(count == 1 ? "" : "s")"
         }
+        trashView.onCountChange = { [weak self] count in
+            guard self?.trashView.isHidden == false else { return }
+            self?.windowSubtitle = "\(count) deleted item\(count == 1 ? "" : "s")"
+        }
+        trashView.onPutBack = { [weak self] ids in
+            guard let self, !ids.isEmpty else { return }
+            // 되돌린 논문을 서재에서 보인다.
+            self.sidebar.show(.all)
+            self.libraryView.select(itemIDs: Set(ids))
+        }
         libraryView.filter = sidebar.selection
+        newFilesView.onCountChange = { [weak self] count in
+            guard self?.newFilesView.isHidden == false else { return }
+            self?.windowSubtitle = "\(count) PDF\(count == 1 ? "" : "s") not in the library"
+        }
+        newFilesView.onAdded = { [weak self] ids in
+            guard let self, !ids.isEmpty else { return }
+            self.sidebar.show(.all)
+            self.libraryView.select(itemIDs: Set(ids))
+        }
+        showList(for: sidebar.selection)
         LibraryStore.shared.selectedCollection = if case .collection(let id) = sidebar.selection { id } else { nil }
-        windowSubtitle = "\(LibraryStore.shared.items.count) items"
+        if !libraryView.isHidden {
+            let n = LibraryStore.shared.items.count
+            windowSubtitle = "\(n) item\(n == 1 ? "" : "s")"
+        }
         updateInfoPanel(selection: Set(libraryView.selectedItems.map(\.id)))
     }
 
@@ -116,7 +155,30 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
     override var tabToolTip: String? { "Library (⌘L)" }
     /// ⌘Z가 라이브러리 지우기를 되돌리도록 LibraryStore의 실행 취소 기록을 쓴다.
     override var paneUndoManager: UndoManager? { LibraryStore.shared.undoManager }
-    override var preferredFirstResponder: NSView? { libraryView.tableView }
+    override var preferredFirstResponder: NSView? {
+        !trashView.isHidden ? trashView.tableView : !newFilesView.isHidden ? newFilesView.tableView : libraryView.tableView
+    }
+
+    /// 사이드바에서 고른 곳에 맞춰 서재 표, 휴지통 목록(Recently Deleted), 서재에 없는 PDF 목록(Not in Library) 중 하나를 보인다.
+    /// 두 목록에서는 정보 패널을 비운다(서재 논문이 아니다).
+    private func showList(for filter: LibraryFilter) {
+        let shown: NSView = filter == .trash ? trashView : filter == .newFiles ? newFilesView : libraryView
+        guard shown.isHidden else { return }
+        for view in [libraryView, trashView, newFilesView] as [NSView] { view.isHidden = view !== shown }
+        if shown === trashView {
+            infoView.show([])
+            trashView.reload()
+            window?.makeFirstResponder(trashView.tableView)
+        } else if shown === newFilesView {
+            infoView.show([])
+            newFilesView.reload()
+            window?.makeFirstResponder(newFilesView.tableView)
+        } else {
+            infoView.show(libraryView.selectedItems)
+            let n = libraryView.tableView.numberOfRows
+            windowSubtitle = "\(n) item\(n == 1 ? "" : "s")"
+        }
+    }
 
     /// 서재 사이드바는 PDF 탭의 사이드바와 따로 접고 편다(분할 뷰가 상태를 기억한다).
     // PDF 탭과 사이드바 폭을 맞춘다(탭을 바꿀 때 덜컹거리지 않게).
@@ -161,19 +223,10 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
         }
     }
 
-    private func showNewFiles() {
-        guard let window, newFilesSheet == nil else { return }
-        guard !LibraryStore.shared.newFiles.isEmpty else {
-            let alert = NSAlert()
-            alert.messageText = "No unlinked PDFs"
-            alert.informativeText = "Every PDF in your workspace folder is already in the library. PDFs you add to the folder in Finder appear here."
-            alert.beginSheetModal(for: window)
-            return
-        }
-        let sheet = NewFilesSheet(files: LibraryStore.shared.newFiles)
-        sheet.onAdded = { [weak self] ids in self?.libraryView.select(itemIDs: Set(ids)) }
-        newFilesSheet = sheet
-        window.beginSheet(sheet.window!) { [weak self] _ in self?.newFilesSheet = nil }
+    /// Finder 삭제 알림의 Show Recently Deleted: 사이드바에서 휴지통을 고른다.
+    private func showTrash() {
+        if window == nil { host?.showLibrary(nil) }
+        sidebar.show(.trash)
     }
 
     @objc func addByIdentifier(_ sender: Any?) {
@@ -232,6 +285,8 @@ final class LibraryPane: Pane, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuI
 
     func controlTextDidChange(_ notification: Notification) {
         libraryView.query = searchItem.searchField.stringValue
+        trashView.query = searchItem.searchField.stringValue
+        newFilesView.query = searchItem.searchField.stringValue
     }
 
     // MARK: NSToolbar

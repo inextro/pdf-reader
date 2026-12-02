@@ -68,7 +68,7 @@ and for windows the `orca computer --json` tree text and screenshot path. Proof 
 - Capture the action and the resulting state, and check side effects (rows in the test library, folders and PDFs in the workspace) as well as responses.
 - A journey that cannot run reports a failure with the reason. Never weaken it to pass.
 
-Evidence stays outside the repo and survives cleanup. Report the folder path with the result.
+Evidence stays outside the repo and survives plain cleanup (journeys restart the app mid-run). `--purge` removes it.
 
 ## Cleanup
 
@@ -79,6 +79,10 @@ Evidence stays outside the repo and survives cleanup. Report the folder path wit
 Quits the test app by bundle ID (never by name, so the real Quillo is safe), removes `build/Quillo Test.app` and its
 LaunchServices entry, and keeps `$TMPDIR/quillo-verify/evidence`. Test data stays until the next `launch.sh` wipes it.
 Run it after every run, including failed ones.
+
+When the session's testing is done and the result is reported, run `cleanup.sh --purge`: the owner wants nothing
+left behind. It also deletes the evidence folder, the screenshots `orca computer` saved since `launch.sh`, the test
+workspace and the test app's data. Put anything the owner should keep (a screenshot to show) in the report first.
 
 ## Journeys
 

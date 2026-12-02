@@ -669,15 +669,14 @@ final class LibraryView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         [#selector(deletePapers(_:)), #selector(copyCitation(_:)), #selector(copyBibTeX(_:)), #selector(copyAbbreviatedBibTeX(_:))].contains(menuItem.action) ? !selectedItems.isEmpty : true
     }
 
-    /// 확인을 받고 라이브러리에서 지운다. PDF는 휴지통으로 간다.
+    /// 확인을 받고 서재 휴지통(Recently Deleted)으로 보낸다. PDF도 함께 간다.
     private func confirmDelete(_ items: [LibraryEntry]) {
         guard !items.isEmpty else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = items.count == 1 ? "Delete “\(items[0].title)”?" : "Delete \(items.count) papers?"
-        let pdfs = items.filter { !$0.attachments.isEmpty }.count
-        alert.informativeText = "The paper\(items.count == 1 ? "" : "s") will be removed from the library"
-            + (pdfs == 0 ? "." : ", and \(pdfs == 1 && items.count == 1 ? "its PDF" : "\(pdfs) PDF\(pdfs == 1 ? "" : "s")") will go to the Trash.")
+        alert.informativeText = "\(items.count == 1 ? "It moves" : "They move"), with \(items.count == 1 ? "its PDF" : "their PDFs"), "
+            + "to Recently Deleted in the sidebar. You can put \(items.count == 1 ? "it" : "them") back for \(Workspace.trashDays) days."
         alert.addButton(withTitle: "Delete")
         alert.addButton(withTitle: "Cancel")
         // ⌘⌫ 다음 Return으로 바로 지운다. hasDestructiveAction을 켜면 Return이 버튼에서 빠지므로 쓰지 않는다.

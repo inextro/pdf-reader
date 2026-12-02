@@ -105,6 +105,10 @@ public enum LibraryFilter: Equatable {
     case needsReview
     /// 같은 논문으로 보이는 항목이 서재에 또 있는 논문(`Duplicates`).
     case duplicates
+    /// 서재 휴지통(Recently Deleted). 서재 항목이 아니라 휴지통 표에서 읽으므로 어떤 항목도 들지 않는다.
+    case trash
+    /// Not in Library: workspace에 있지만 서재에 없는 PDF. 서재 항목이 아니라 파일 목록이라 어떤 항목도 들지 않는다.
+    case newFiles
 
     /// duplicates: 중복인 항목 id. 항목 하나만 봐서는 알 수 없어 부르는 쪽이 넘긴다.
     public func includes(_ item: LibraryEntry, duplicates: Set<Int64> = []) -> Bool {
@@ -115,6 +119,7 @@ public enum LibraryFilter: Equatable {
         case .tag(let name): return item.tags.contains(name)
         case .needsReview: return DBLPCheck.needsReview(item)
         case .duplicates: return duplicates.contains(item.id)
+        case .trash, .newFiles: return false
         }
     }
 }

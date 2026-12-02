@@ -20,7 +20,7 @@ final class LibraryStore {
     /// 항목 id → 같은 논문으로 보이는 다른 항목 id들(사이드바 Duplicates, 정보 패널 알림).
     private(set) var duplicates: [Int64: Set<Int64>] = [:]
     private(set) var isImporting = false
-    /// workspace 안에 있지만 라이브러리에 없는 PDF(workspace 기준 경로). 사이드바 Unlinked PDFs에 보인다.
+    /// workspace 안에 있지만 라이브러리에 없는 PDF(workspace 기준 경로). 사이드바 Not in Library에 보인다.
     var newFiles: [String] = []
     /// 사이드바에서 고른 컬렉션(All Items 등이면 nil). 확장으로 저장한 논문은 여기에 들어간다.
     var selectedCollection: Int64? {
@@ -30,6 +30,10 @@ final class LibraryStore {
     private var _selectedCollection: Int64?
     var watcher: FSEventStreamRef?
     var reconcileTimer: Timer?
+    /// 한꺼번에 사라진 폴더를 물었고 Not Now를 고른 목록. 같은 목록은 이번 실행에서 다시 묻지 않는다.
+    var dismissedRemoval: [String]?
+    /// 사이드바 Recently Deleted를 열라는 알림(Finder 삭제 알림의 Show Recently Deleted).
+    static let showTrash = Notification.Name("LibraryStoreShowTrash")
 
     /// PDF가 있는 폴더(Drive). DB의 PDF 경로는 이 폴더 기준이다. 처음 가져올 때 Zotero 첨부 폴더로 정한다.
     var folder: URL? {
@@ -77,7 +81,7 @@ final class LibraryStore {
         return (id, .added)
     }
 
-    /// 새로 넣은 논문(확장, 식별자로 추가, Unlinked PDFs)에 붙이는 태그: 첫 읽기 상태.
+    /// 새로 넣은 논문(확장, 식별자로 추가, Not in Library)에 붙이는 태그: 첫 읽기 상태.
     static var newItemTag: String? { Settings.statusTags.first }
 
     /// 정보 패널에서 고친 서지 정보를 저장한다.

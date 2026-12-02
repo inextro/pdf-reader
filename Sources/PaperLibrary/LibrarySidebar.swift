@@ -12,8 +12,6 @@ private final class LibraryNode: NSObject {
     let symbol: String?
     let filter: LibraryFilter?
     var children: [LibraryNode]
-    /// Unlinked PDFs: 고르지 않고 누르면 추가할 파일 목록을 연다.
-    var isNewFiles = false
     /// 오른쪽에 흐리게 보이는 논문 수(Zotero처럼). 컬렉션은 자기 논문 수(참조 포함)에 하위 컬렉션의 수를 그대로 더한다(사용자 선택: 겹치는 논문도 따로 센다).
     var count: Int?
 
@@ -24,7 +22,7 @@ private final class LibraryNode: NSObject {
         self.children = children
     }
 
-    var isGroup: Bool { filter == nil && !isNewFiles }
+    var isGroup: Bool { filter == nil }
     var collectionID: Int64? { if case .collection(let id)? = filter { id } else { nil } }
 }
 
@@ -52,8 +50,6 @@ private final class HeaderLabel: NSView {
 /// 우클릭으로 컬렉션을 만들고 이름을 바꾸고 지우며, 표에서 끌어 온 논문을 컬렉션에 놓으면 옮긴다(⌥: 참조 넣기).
 final class LibrarySidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
     var onSelect: ((LibraryFilter) -> Void)?
-    /// Unlinked PDFs를 눌렀을 때.
-    var onNewFiles: (() -> Void)?
     private(set) var selection: LibraryFilter = LibrarySidebarView.savedSelection() {
         didSet { Self.saveSelection(selection) }
     }
@@ -67,6 +63,8 @@ final class LibrarySidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         case .unfiled: value = "unfiled"
         case .needsReview: value = "needsReview"
         case .duplicates: value = "duplicates"
+        case .trash: value = "trash"
+        case .newFiles: value = "newFiles"
         case .tag(let name): value = "tag:" + name
         case .collection(let id):
             guard let key = LibraryStore.shared.collections.first(where: { $0.id == id })?.key else { return }
@@ -81,6 +79,8 @@ final class LibrarySidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         case "unfiled": return .unfiled
         case "needsReview": return .needsReview
         case "duplicates": return .duplicates
+        case "trash": return .trash
+        case "newFiles": return .newFiles
         default:
             if value.hasPrefix("tag:") { return .tag(String(value.dropFirst(4))) }
             if value.hasPrefix("collection:"), let id = LibraryStore.shared.collections
@@ -107,7 +107,6 @@ final class LibrarySidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         outline.dataSource = self
         outline.delegate = self
         outline.target = self
-        outline.action = #selector(clicked(_:))
         outline.menu = NSMenu()
         outline.menu?.font = Style.font
         outline.menu?.delegate = self
@@ -253,11 +252,8 @@ final class LibrarySidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
             counted(LibraryNode("All Items", symbol: "books.vertical", filter: .all), store.items.count),
             counted(LibraryNode("Unfiled", symbol: "tray", filter: .unfiled), unfiled),
         ])
-        // 늘 보인다. 라이브러리에 없는 PDF가 workspace에 생기면 수가 늘어난다.
-        let newFiles = LibraryNode("Unlinked PDFs", symbol: "doc.badge.plus")
-        newFiles.count = store.newFiles.count
-        newFiles.isNewFiles = true
-        library.children.append(newFiles)
+        // 늘 보인다. 서재에 없는 PDF가 workspace에 생기면 수가 늘어난다. 고르면 표 자리에 그 파일 목록이 보인다.
+        library.children.append(counted(LibraryNode("Not in Library", symbol: "doc.badge.plus", filter: .newFiles), store.newFiles.count))
         // Needs Review: 고를 것이 남은 논문(지금은 DBLP 확인). 있을 때만 보이고, 다 고르면 사라진다(보고 있었으면 All Items로).
         if suggestions > 0 {
             library.children.append(counted(LibraryNode("Needs Review", symbol: "exclamationmark.circle", filter: .needsReview), suggestions))
@@ -266,6 +262,8 @@ final class LibrarySidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         if !store.duplicates.isEmpty {
             library.children.append(counted(LibraryNode("Duplicates", symbol: "doc.on.doc", filter: .duplicates), store.duplicates.count))
         }
+        // 늘 보인다(Zotero의 Trash처럼). 지운 논문이 30일 동안 있다.
+        library.children.append(counted(LibraryNode("Recently Deleted", symbol: "trash", filter: .trash), store.trashEntries.count))
         // 비어 있어도 둔다: 우클릭으로 첫 컬렉션을 만든다.
         groups = [library, LibraryNode("Collections", children: collectionNodes)]
         if !store.tags.isEmpty {
@@ -348,11 +346,7 @@ final class LibrarySidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
 
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
         guard let node = item as? LibraryNode else { return false }
-        return !node.isGroup && !node.isNewFiles
-    }
-
-    @objc private func clicked(_ sender: Any?) {
-        if (outline.item(atRow: outline.clickedRow) as? LibraryNode)?.isNewFiles == true { onNewFiles?() }
+        return !node.isGroup
     }
 
     // MARK: 우클릭: 컬렉션·태그 만들기·이름 바꾸기·지우기
@@ -480,8 +474,10 @@ final class LibrarySidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         alert.alertStyle = .warning
         alert.messageText = "Delete “\(name)”?"
         var lines = ["The folder and its subcollections move to the Trash."]
-        if summary.pdfs > 0 { lines.append("\(summary.pdfs) PDF\(summary.pdfs == 1 ? "" : "s") inside will go to the Trash too.") }
-        if summary.items > 0 { lines.append("\(summary.items) paper\(summary.items == 1 ? "" : "s") stored there will be removed from the library.") }
+        if summary.items > 0 {
+            lines.append("\(summary.items) paper\(summary.items == 1 ? "" : "s") stored there, with \(summary.items == 1 ? "its PDF" : "their PDFs"), "
+                         + "move to Recently Deleted for \(Workspace.trashDays) days.")
+        }
         lines.append("References to papers stored elsewhere are only removed from this collection.")
         alert.informativeText = lines.joined(separator: " ")
         alert.addButton(withTitle: "Delete")
@@ -607,6 +603,8 @@ final class LibrarySidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         case .unfiled?: cell.imageView?.contentTintColor = .systemOrange
         case .needsReview?: cell.imageView?.contentTintColor = .systemYellow
         case .duplicates?: cell.imageView?.contentTintColor = .systemRed
+        case .trash?: cell.imageView?.contentTintColor = .systemGray
+        case .newFiles?: cell.imageView?.contentTintColor = .systemGreen
         case .collection?: cell.imageView?.contentTintColor = .systemBlue
         case nil: cell.imageView?.contentTintColor = .systemGreen
         }

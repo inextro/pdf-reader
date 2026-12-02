@@ -59,6 +59,7 @@ extension LibraryStore {
     /// 켤 때 부른다: 한 번 맞추고, 백업을 새로 쓰고(앱 밖에서 DB가 바뀌었을 수 있다), 폴더를 감시한다.
     func startWorkspaceSync() {
         reconcileWorkspace()
+        emptyExpiredTrash()
         if let library, let folder {
             do { try LibraryBackup.write(library, to: folder) } catch { NSLog("%@", "PaperLibrary backup failed: \(error)") }
         }
@@ -66,18 +67,20 @@ extension LibraryStore {
     }
 
     /// 폴더와 DB를 맞춘다. 이 workspace를 처음 쓰면 DB를 백업하고, 폴더가 없는 컬렉션은 지우지 않고 폴더를 만든다.
-    func reconcileWorkspace() {
+    func reconcileWorkspace(allowRemoval: Bool = false) {
         guard !isImporting, let library, let folder else { return }
         let adoptedKey = Self.adoptedKey
         let first = UserDefaults.standard.string(forKey: adoptedKey) != folder.path
         if first { backupBeforeAdopting(library) }
         do {
-            let report = try Workspace(library: library, root: folder).reconcile(createMissingFolders: first)
+            let report = try Workspace(library: library, root: folder).reconcile(createMissingFolders: first, allowRemoval: allowRemoval)
             if first { UserDefaults.standard.set(folder.path, forKey: adoptedKey) }
             if report.changed {
                 NSLog("%@", "PaperLibrary workspace: \(report)")
                 didModify()
             }
+            if report.trashedPapers > 0 { announceFinderRemoval(report) }
+            if let pending = report.pendingRemoval { askAboutRemoval(pending) }
             if report.newFiles != newFiles {
                 newFiles = report.newFiles
                 NotificationCenter.default.post(name: Self.newFilesDidChange, object: self)
@@ -140,42 +143,120 @@ extension LibraryStore {
         didModify()
     }
 
+    /// 컬렉션을 지운다. 그 안의 논문은 서재 휴지통(Recently Deleted)으로 간다. ⌘Z로 컬렉션과 논문을 함께 되살린다.
     func deleteCollection(_ id: Int64) throws {
         guard let workspace else { return }
-        let snapshot = try workspace.deleteCollection(id)
+        let (snapshot, trashed) = try workspace.deleteCollection(id)
         didModify()
-        registerUndo(snapshot, name: "Delete Collection")
+        registerUndo(name: "Delete Collection", undo: { store in
+            try store.workspace?.restore(snapshot)
+            try store.workspace?.putBack(trashed)
+        }, redo: { store in
+            if let collection = snapshot.collectionID { try store.deleteCollection(collection) }
+        })
     }
 
+    /// 논문을 서재 휴지통으로 보낸다. ⌘Z로 되돌린다.
     func deleteItems(_ ids: [Int64]) throws {
         guard let workspace else { return }
-        let snapshot = try workspace.deleteItems(ids)
+        let result = try workspace.moveToTrash(ids)
         didModify()
-        registerUndo(snapshot, name: snapshot.itemCount == 1 ? "Delete Paper" : "Delete Papers")
-        if let failure = snapshot.failure { throw failure }
+        if !result.entries.isEmpty {
+            let trashed = result.entries
+            let restored = IDBox()
+            registerUndo(name: trashed.count == 1 ? "Delete Paper" : "Delete Papers", undo: { store in
+                restored.ids = try store.workspace?.putBack(trashed) ?? []
+            }, redo: { store in
+                try store.deleteItems(restored.ids)
+            })
+        }
+        if let failure = result.failure { throw failure }
     }
 
-    /// ⌘Z로 지운 것을 되살리고, ⇧⌘Z로 다시 지운다.
-    private func registerUndo(_ snapshot: DeletionSnapshot, name: String) {
-        guard !snapshot.isEmpty else { return }
+    /// ⌘Z로 되돌리고, ⇧⌘Z로 다시 한다.
+    private func registerUndo(name: String, undo: @escaping (LibraryStore) throws -> Void, redo: @escaping (LibraryStore) throws -> Void) {
         undoManager.registerUndo(withTarget: self) { store in
-            do {
-                try store.workspace?.restore(snapshot)
-            } catch {
-                store.presentError(error, in: NSApp.mainWindow)
-            }
+            do { try undo(store) } catch { store.presentError(error, in: NSApp.mainWindow) }
             store.didModify()
             store.undoManager.registerUndo(withTarget: store) { store in
-                do {
-                    if let collection = snapshot.collectionID { try store.deleteCollection(collection) }
-                    else { try store.deleteItems(snapshot.itemIDs) }
-                } catch {
-                    store.presentError(error, in: NSApp.mainWindow)
-                }
+                do { try redo(store) } catch { store.presentError(error, in: NSApp.mainWindow) }
             }
             store.undoManager.setActionName(name)
         }
         undoManager.setActionName(name)
+    }
+
+    // MARK: 서재 휴지통
+
+    /// 휴지통의 논문(최근에 지운 것부터).
+    var trashEntries: [TrashEntry] { (try? library?.trashEntries()) ?? [] }
+
+    /// 휴지통에서 되돌린다. 되돌린 논문의 id를 돌려준다.
+    @discardableResult
+    func putBack(_ trashIDs: [Int64]) throws -> [Int64] {
+        guard let workspace else { throw Workspace.Failure.missingRoot(folder ?? URL(fileURLWithPath: "/")) }
+        defer { didModify() }
+        return try workspace.putBack(trashIDs)
+    }
+
+    /// 휴지통에서 영구 삭제한다(되돌릴 수 없다). PDF는 macOS 휴지통으로 간다.
+    func deletePermanently(_ trashIDs: [Int64]) throws {
+        guard let workspace else { throw Workspace.Failure.missingRoot(folder ?? URL(fileURLWithPath: "/")) }
+        defer { didModify() }
+        try workspace.deletePermanently(trashIDs)
+        undoManager.removeAllActions()
+    }
+
+    /// Finder에서 컬렉션 폴더를 지워 논문을 휴지통으로 보냈을 때 알린다.
+    private func announceFinderRemoval(_ report: Workspace.Report) {
+        let alert = NSAlert()
+        let folders = report.removedFolders.map { "“\(($0 as NSString).lastPathComponent)”" }.joined(separator: ", ")
+        let papers = report.trashedPapers == 1 ? "1 paper" : "\(report.trashedPapers) papers"
+        alert.messageText = "\(folders) was deleted in Finder"
+        alert.informativeText = "Its PDFs are gone, so \(papers) moved to Recently Deleted in the sidebar. "
+            + "You can put them back for \(Workspace.trashDays) days. To get the PDFs back too, restore the folder from the Trash in Finder first."
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Show Recently Deleted")
+        show(alert) { response in
+            if response == .alertSecondButtonReturn { NotificationCenter.default.post(name: Self.showTrash, object: self) }
+        }
+    }
+
+    /// 창이 있으면 시트로 띄운다(폴더 감시 중에 앱을 멈추지 않게).
+    private func show(_ alert: NSAlert, then done: @escaping (NSApplication.ModalResponse) -> Void) {
+        if let window = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.attachedSheet == nil }) {
+            alert.beginSheetModal(for: window, completionHandler: done)
+        } else {
+            done(alert.runModal())
+        }
+    }
+
+    /// 한꺼번에 많이 사라졌을 때: 동기화가 꼬였을 수 있어 묻는다. 같은 목록은 이번 실행에서 다시 묻지 않는다.
+    private func askAboutRemoval(_ pending: Workspace.PendingRemoval) {
+        guard dismissedRemoval != pending.folders else { return }
+        dismissedRemoval = pending.folders
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        let list = pending.folders.prefix(8).map { "• \($0)" }.joined(separator: "\n") + (pending.folders.count > 8 ? "\n…" : "")
+        alert.messageText = "\(pending.folders.count == 1 ? "A folder" : "\(pending.folders.count) folders") disappeared from your workspace"
+        alert.informativeText = "\(list)\n\nIf Google Drive is still syncing, wait and the folders will come back. "
+            + "If you deleted them, Quillo moves \(pending.papers == 1 ? "1 paper" : "\(pending.papers) papers") whose PDFs are gone to Recently Deleted. "
+            + "Until then nothing changes."
+        alert.addButton(withTitle: "Not Now")
+        alert.addButton(withTitle: "Move to Recently Deleted")
+        show(alert) { [weak self] response in
+            if response == .alertSecondButtonReturn { self?.reconcileWorkspace(allowRemoval: true) }
+        }
+    }
+
+    /// 켤 때: 휴지통에 30일 넘게 있던 논문을 비운다.
+    func emptyExpiredTrash() {
+        guard let workspace else { return }
+        do {
+            if try workspace.emptyExpired() > 0 { didModify() }
+        } catch {
+            NSLog("%@", "PaperLibrary: could not empty expired trash: \(error)")
+        }
     }
 
     // MARK: 옮기기와 참조
@@ -240,7 +321,7 @@ extension LibraryStore {
         if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 
-    // MARK: Unlinked PDFs
+    // MARK: Not in Library
 
     /// 라이브러리에 없는 PDF를 논문으로 넣는다. 이름은 파일 이름으로 두고, 첫 쪽의 DOI·arXiv 번호로 서지 정보를 채운다.
     func addNewFiles(_ paths: [String]) -> [Int64] {
@@ -274,4 +355,9 @@ extension LibraryStore {
             self.didModify()
         }
     }
+}
+
+/// ⌘Z·⇧⌘Z 사이에 되돌린 논문 id를 건네는 상자.
+private final class IDBox {
+    var ids: [Int64] = []
 }

@@ -4,7 +4,7 @@ import PaperMarkCore
 /// Mac 로컬 SQLite에 둔 서지 라이브러리. PDF는 라이브러리 폴더(Drive)에 있고 DB에는 그 안의 경로만 적는다.
 public final class Library {
     public let db: SQLiteDatabase
-    public static let schemaVersion = 1
+    public static let schemaVersion = 2
 
     /// `~/Library/Application Support/PaperLibrary/library.sqlite`(시험 모드 앱은 PaperLibrary-Test)
     public static var defaultURL: URL {
@@ -72,6 +72,8 @@ public final class Library {
         guard version < Self.schemaVersion else { return }
         try db.transaction {
             if version < 1 { try db.execute(Self.schemaV1) }
+            // 2: 서재 휴지통(Trash.swift).
+            if version < 2 { try db.execute(Self.trashSchema) }
             try db.execute("PRAGMA user_version = \(Self.schemaVersion)")
         }
     }

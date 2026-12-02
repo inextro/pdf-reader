@@ -1253,13 +1253,22 @@ try ws.addReferences([a], to: proj)
     _ = try ws.reconcile()
     check(try entry(a).attachments == ["archive/A.pdf"] && entry(a).collectionIDs == [archive, proj], "Finder로 옮긴 PDF의 원본 자리")
 
-    // 지우기: 폴더째, 원본 자리가 그 안인 논문도.
-    let summary = try ws.deletionSummary(mainC)
-    try ws.deleteCollection(mainC)
-    check(summary.pdfs == 2 && summary.items == 1 && (try? wsLib.item(b)) == nil && (try? entry(a)) != nil && (try? entry(c))?.collectionIDs == []
-          && !fm.fileExists(atPath: wsRoot.appendingPathComponent("Projects").path), "컬렉션 지우기 (\(summary))")
+    // 서재 휴지통 도우미.
+    func trashKeys() throws -> [String] { try wsLib.trashEntries().map(\.paper.item.key) }
+    func keyOf(_ id: Int64) throws -> String { try wsLib.db.query("SELECT key FROM items WHERE id = ?", [.int(id)]).first?["key"] ?? "" }
+    func trashed(_ key: String) throws -> TrashEntry? { try wsLib.trashEntries().first { $0.paper.item.key == key } }
+    func exists(_ path: String) -> Bool { fm.fileExists(atPath: wsRoot.appendingPathComponent(path).path) }
 
-    // 논문 지우기: PDF는 휴지통으로, 다른 논문도 쓰는 PDF는 남긴다.
+    // 컬렉션 지우기: 폴더는 휴지통으로, 원본 자리가 그 안인 논문은 PDF와 함께 서재 휴지통으로.
+    let summary = try ws.deletionSummary(mainC)
+    let bKey = try keyOf(b)
+    try ws.deleteCollection(mainC)
+    let bTrash = try trashed(bKey)
+    check(summary.pdfs == 2 && summary.items == 1 && (try? wsLib.item(b)) == nil && (try? entry(a)) != nil && (try? entry(c))?.collectionIDs == []
+          && !exists("Projects") && bTrash?.paper.files.first?.stored.map(exists) == true && bTrash?.paper.collections == ["Projects"],
+          "컬렉션 지우기: 논문과 PDF는 서재 휴지통으로 (\(summary))")
+
+    // 논문 지우기: 서재 휴지통으로. PDF는 .Quillo/Trash로, 다른 논문도 쓰는 PDF는 남긴다.
     meta.title = "Paper D"
     let d = try wsLib.add(meta, citationKey: "d", collectionID: archive)
     try wsLib.addAttachment("archive/A.pdf", to: d)
@@ -1267,12 +1276,16 @@ try ws.addReferences([a], to: proj)
     let e = try wsLib.add(meta, citationKey: "e", collectionID: archive)
     try Data("%PDF-1.4 E".utf8).write(to: wsRoot.appendingPathComponent("archive/E.pdf"))
     try wsLib.addAttachment("archive/E.pdf", to: e)
-    try ws.deleteItems([d, e])
-    check((try? wsLib.item(d)) == nil && (try? wsLib.item(e)) == nil && (try? entry(a)) != nil
-          && fm.fileExists(atPath: wsRoot.appendingPathComponent("archive/A.pdf").path)
-          && !fm.fileExists(atPath: wsRoot.appendingPathComponent("archive/E.pdf").path), "논문 지우기: PDF는 휴지통, 같이 쓰는 PDF는 남기기")
+    let (dKey, eKey) = (try keyOf(d), try keyOf(e))
+    try ws.moveToTrash([d, e])
+    let eStored = try trashed(eKey)?.paper.files.first?.stored
+    check(try (try? wsLib.item(d)) == nil && (try? wsLib.item(e)) == nil && (try? entry(a)) != nil
+          && exists("archive/A.pdf") && !exists("archive/E.pdf") && eStored?.hasPrefix(".Quillo/Trash/") == true && eStored.map(exists) == true
+          && (try trashed(dKey))?.paper.files.first?.stored == nil
+          && (try ws.reconcile()).newFiles.allSatisfy { !$0.contains("E.pdf") },
+          "논문 지우기: 서재 휴지통, PDF는 .Quillo/Trash, 같이 쓰는 PDF는 남기기")
 
-    // 휴지통으로 못 보낸 PDF(Drive가 막을 때)의 논문은 남기고, 나머지는 지운다.
+    // PDF를 옮기지 못한 논문(Drive가 막을 때)은 남기고, 나머지는 휴지통으로.
     for name in ["F", "G"] {
         meta.title = "Paper \(name)"
         let id = try wsLib.add(meta, citationKey: name.lowercased(), collectionID: archive)
@@ -1280,46 +1293,55 @@ try ws.addReferences([a], to: proj)
         try wsLib.addAttachment("archive/\(name).pdf", to: id)
     }
     let ids = try wsLib.items().filter { ["f", "g"].contains($0.citationKey) }.map(\.id)
-    var stubborn = ws
-    stubborn.trash = { url in
-        if url.lastPathComponent == "G.pdf" { throw CocoaError(.fileWriteNoPermission) }
-        return try fakeTrash(url)
-    }
+    let gFile = wsRoot.appendingPathComponent("archive/G.pdf")
+    try fm.setAttributes([.immutable: true], ofItemAtPath: gFile.path)
     var trashError: [String] = []
-    if case .trashFailed(let names, _)? = try stubborn.deleteItems(ids).failure { trashError = names }
+    if case .trashFailed(let names, _)? = try ws.moveToTrash(ids).failure { trashError = names }
+    try fm.setAttributes([.immutable: false], ofItemAtPath: gFile.path)
     let left = try wsLib.items().filter { ["f", "g"].contains($0.citationKey) }.compactMap(\.citationKey)
-    check(trashError == ["G.pdf"] && left == ["g"]
-          && !fm.fileExists(atPath: wsRoot.appendingPathComponent("archive/F.pdf").path)
-          && fm.fileExists(atPath: wsRoot.appendingPathComponent("archive/G.pdf").path),
-          "논문 지우기: 휴지통으로 못 보낸 PDF의 논문만 남긴다 (\(left))")
+    check(trashError == ["G.pdf"] && left == ["g"] && !exists("archive/F.pdf") && exists("archive/G.pdf"),
+          "논문 지우기: PDF를 옮기지 못한 논문만 남긴다 (\(left), \(trashError))")
 
-    // 되살리기(⌘Z): 지운 논문을 같은 id·key·태그·소속으로, PDF는 원래 자리로.
+    // Put Back(⌘Z도 같다): 같은 id·key·태그·소속으로, PDF는 원래 자리로, 삭제 기록은 지운다.
     meta.title = "Paper H"
     let h = try wsLib.add(meta, citationKey: "h", collectionID: archive)
     try Data("%PDF-1.4 H".utf8).write(to: wsRoot.appendingPathComponent("archive/H.pdf"))
     try wsLib.addAttachment("archive/H.pdf", to: h)
     try wsLib.addTag("/To Do", to: h)
+    try wsLib.db.run("INSERT INTO notes (item_id, html) VALUES (?,?)", [.int(h), .text("<p>memo</p>")])
     let refC = try ws.createCollection("Ref", parent: nil)
     try wsLib.moveItem(h, from: nil, to: refC)
     let hBefore = try entry(h)
-    let hSnap = try ws.deleteItems([h])
-    let hGone = (try? wsLib.item(h)) == nil && !fm.fileExists(atPath: wsRoot.appendingPathComponent("archive/H.pdf").path)
-    try ws.restore(hSnap)
+    let hKey = try keyOf(h)
+    let hTrash = try ws.moveToTrash([h]).entries
+    let hGone = try (try? wsLib.item(h)) == nil && !exists("archive/H.pdf")
+        && !(try wsLib.db.query("SELECT 1 FROM deleted_items WHERE key = ?", [.text(hKey)])).isEmpty
+    let hBack = try ws.putBack(hTrash)
     let hAfter = try? entry(h)
-    let hKey = try wsLib.db.query("SELECT key FROM items WHERE id = ?", [.int(h)]).first?["key"] ?? ""
-    check(try hGone && hAfter?.citationKey == "h" && hAfter?.tags == hBefore.tags && hAfter?.collectionIDs == hBefore.collectionIDs
-          && hAfter?.attachments == ["archive/H.pdf"] && fm.fileExists(atPath: wsRoot.appendingPathComponent("archive/H.pdf").path)
-          && (try wsLib.db.query("SELECT 1 FROM deleted_items WHERE key = ?", [.text(hKey)])).isEmpty,
-          "되살리기: 지운 논문의 서지 정보·태그·소속과 PDF를 되돌린다")
+    check(try hGone && hBack == [h] && hAfter?.citationKey == "h" && hAfter?.tags == hBefore.tags && hAfter?.collectionIDs == hBefore.collectionIDs
+          && hAfter?.attachments == ["archive/H.pdf"] && exists("archive/H.pdf") && wsLib.notes(of: h) == ["<p>memo</p>"]
+          && (try wsLib.db.query("SELECT 1 FROM deleted_items WHERE key = ?", [.text(hKey)])).isEmpty
+          && (try trashed(hKey)) == nil,
+          "Put Back: 서지 정보·태그·노트·소속과 PDF를 되돌린다")
 
     // 원래 자리에 같은 이름의 파일이 생겼으면 겹치지 않는 이름으로 두고 첨부 경로를 맞춘다.
-    let hSnap2 = try ws.deleteItems([h])
+    let hTrash2 = try ws.moveToTrash([h]).entries
     try Data("%PDF-1.4 other".utf8).write(to: wsRoot.appendingPathComponent("archive/H.pdf"))
-    try ws.restore(hSnap2)
-    check(try entry(h).attachments == ["archive/H 2.pdf"] && fm.fileExists(atPath: wsRoot.appendingPathComponent("archive/H 2.pdf").path),
-          "되살리기: 같은 이름의 파일이 있으면 'H 2.pdf'로")
+    try ws.putBack(hTrash2)
+    check(try entry(h).attachments == ["archive/H 2.pdf"] && exists("archive/H 2.pdf"), "Put Back: 같은 이름의 파일이 있으면 'H 2.pdf'로")
 
-    // 컬렉션 지우기 되살리기: 폴더, 하위 컬렉션, 그 안에 있던 논문.
+    // 그사이 같은 citation key가 생겼으면 뒤에 글자를 붙인다. 컬렉션이 사라졌으면 폴더째 다시 만든다.
+    let hTrash3 = try ws.moveToTrash([h]).entries
+    meta.title = "Paper H2"
+    let h2 = try wsLib.add(meta, citationKey: "h", collectionID: nil)
+    try ws.deleteCollection(refC)
+    let hBack3 = try ws.putBack(hTrash3)
+    check(try hBack3.count == 1 && entry(hBack3[0]).citationKey == "hb" && exists("Ref")
+          && entry(hBack3[0]).collectionIDs.contains { (try? paths())?[$0] == "Ref" },
+          "Put Back: 겹치는 citation key는 'hb', 사라진 컬렉션은 다시 만든다")
+    try wsLib.deleteItem(h2)
+
+    // 컬렉션 지우기 되돌리기(⌘Z): 폴더·하위 컬렉션을 되살리고 논문을 휴지통에서 되돌린다.
     let tmp = try ws.createCollection("Tmp", parent: nil)
     let sub = try ws.createCollection("Sub", parent: tmp)
     meta.title = "Paper J"
@@ -1327,16 +1349,87 @@ try ws.addReferences([a], to: proj)
     try Data("%PDF-1.4 J".utf8).write(to: wsRoot.appendingPathComponent("Tmp/Sub/J.pdf"))
     try wsLib.addAttachment("Tmp/Sub/J.pdf", to: j)
     try wsLib.moveItem(a, from: nil, to: sub)  // 다른 곳에 있는 논문의 참조
-    let cSnap = try ws.deleteCollection(tmp)
-    let cGone = (try? wsLib.item(j)) == nil && !fm.fileExists(atPath: wsRoot.appendingPathComponent("Tmp").path)
+    let (cSnap, cTrash) = try ws.deleteCollection(tmp)
+    let cGone = (try? wsLib.item(j)) == nil && !exists("Tmp") && cTrash.count == 1
     try ws.restore(cSnap)
+    try ws.putBack(cTrash)
     let restoredPaths = try paths()
     check(try cGone && restoredPaths[tmp] == "Tmp" && restoredPaths[sub] == "Tmp/Sub" && (try? entry(j))?.collectionIDs == [sub]
-          && (try entry(a)).collectionIDs.contains(sub) && fm.fileExists(atPath: wsRoot.appendingPathComponent("Tmp/Sub/J.pdf").path),
-          "되살리기: 지운 컬렉션의 폴더·하위 컬렉션·논문·참조를 되돌린다")
+          && (try entry(a)).collectionIDs.contains(sub) && exists("Tmp/Sub/J.pdf"),
+          "컬렉션 지우기 되돌리기: 폴더·하위 컬렉션·논문·참조")
     _ = try ws.deleteCollection(tmp)
-    _ = try ws.deleteCollection(refC)
-    try wsLib.deleteItem(h)
+
+    // 영구 삭제: 휴지통에서 빠지고, 옮겨 둔 PDF는 macOS 휴지통(시험에서는 fakeTrash)으로.
+    let eEntry = try trashed(eKey)!
+    try ws.deletePermanently([eEntry.id])
+    check(try trashed(eKey) == nil && eStored.map(exists) == false, "영구 삭제: 휴지통에서 빼고 PDF는 macOS 휴지통으로")
+
+    // 30일이 지난 것만 비운다.
+    let jEntry = try trashed(try wsLib.trashEntries().first { $0.paper.item.citationKey == "j" }!.paper.item.key)!
+    try wsLib.db.run("UPDATE trash SET deleted_at = ? WHERE id = ?", [.text("2020-01-01T00:00:00Z"), .int(jEntry.id)])
+    let before = try wsLib.trashEntries().count
+    let expired = try ws.emptyExpired()
+    check(try expired == 1 && wsLib.trashEntries().count == before - 1 && trashed(jEntry.paper.item.key) == nil, "30일 지난 것만 비우기")
+
+    // Finder에서 컬렉션 폴더를 지우면: 그 안의 PDF를 다른 곳에서 찾지 못한 논문은 서재 휴지통으로(reason finder).
+    let gone1 = try ws.createCollection("Gone1", parent: nil)
+    meta.title = "Paper K"
+    let k = try wsLib.add(meta, citationKey: "k", collectionID: gone1)
+    try Data("%PDF-1.4 K".utf8).write(to: wsRoot.appendingPathComponent("Gone1/K.pdf"))
+    try wsLib.addAttachment("Gone1/K.pdf", to: k)
+    meta.title = "Paper L"
+    let l = try wsLib.add(meta, citationKey: "l", collectionID: gone1)
+    try Data("%PDF-1.4 L".utf8).write(to: wsRoot.appendingPathComponent("Gone1/L.pdf"))
+    try wsLib.addAttachment("Gone1/L.pdf", to: l)
+    let (kKey, lKey) = (try keyOf(k), try keyOf(l))
+    try fm.moveItem(at: wsRoot.appendingPathComponent("Gone1/L.pdf"), to: wsRoot.appendingPathComponent("archive/L.pdf"))
+    try fm.removeItem(at: wsRoot.appendingPathComponent("Gone1"))
+    let finder = try ws.reconcile()
+    check(try finder.trashedPapers == 1 && finder.deletedCollections == 1 && finder.removedFolders == ["Gone1"] && finder.pendingRemoval == nil
+          && trashed(kKey)?.reason == .finder && (try? entry(l))?.attachments == ["archive/L.pdf"] && trashed(lKey) == nil,
+          "Finder에서 폴더 지우기: PDF를 잃은 논문만 휴지통으로, 옮겨 둔 PDF의 논문은 따라간다 (\(finder))")
+
+    // 한꺼번에 여러 폴더가 사라지면 아무것도 지우지 않고 묻는다. 확인하면(allowRemoval) 휴지통으로.
+    var massIDs: [Int64] = []
+    for name in ["M1", "M2"] {
+        let c = try ws.createCollection(name, parent: nil)
+        meta.title = "Paper \(name)"
+        let id = try wsLib.add(meta, citationKey: name.lowercased(), collectionID: c)
+        try Data("%PDF-1.4 \(name)".utf8).write(to: wsRoot.appendingPathComponent("\(name)/\(name).pdf"))
+        try wsLib.addAttachment("\(name)/\(name).pdf", to: id)
+        massIDs.append(id)
+    }
+    for name in ["M1", "M2"] { try fm.removeItem(at: wsRoot.appendingPathComponent(name)) }
+    let held = try ws.reconcile()
+    let heldOK = try held.pendingRemoval == Workspace.PendingRemoval(folders: ["M1", "M2"], papers: 2) && held.trashedPapers == 0
+        && massIDs.allSatisfy { (try? wsLib.item($0)) != nil } && paths().values.contains("M1")
+    let allowed = try ws.reconcile(allowRemoval: true)
+    check(try heldOK && allowed.trashedPapers == 2 && allowed.pendingRemoval == nil && !paths().values.contains("M1"),
+          "여러 폴더가 한꺼번에 사라지면 묻고, 확인하면 휴지통으로 (\(held))")
+
+    // 백업에 휴지통이 들어가고, 되살리면 휴지통도 돌아온다.
+    let backup = try LibraryBackup.make(from: wsLib)
+    let copyLib = try Library(url: libDir.appendingPathComponent("trash-copy.sqlite"))
+    try LibraryBackup.restore(backup, into: copyLib)
+    check(try backup.trash?.count == wsLib.trashEntries().count && (backup.trash?.count ?? 0) > 0
+          && copyLib.trashEntries().map(\.paper) == wsLib.trashEntries().map(\.paper),
+          "백업: 휴지통도 함께 쓰고 되살린다")
+
+    // 휴지통 전(스키마 1) DB를 켜면 trash 표만 더하고 논문은 그대로 둔다(정민의 실제 서재가 이 길로 올라온다).
+    let oldURL = libDir.appendingPathComponent("schema1.sqlite")
+    do {
+        let old = try Library(url: oldURL)
+        var m = PaperMetadata(); m.title = "Old Paper"
+        _ = try old.add(m, citationKey: "old2020", collectionID: nil)
+        try old.db.execute("DROP TABLE trash; PRAGMA user_version = 1;")
+    }
+    let upgraded = try Library(url: oldURL)
+    check(try upgraded.version == Library.schemaVersion && upgraded.items().map(\.title) == ["Old Paper"] && upgraded.trashEntries().isEmpty,
+          "스키마 1 DB를 열면 휴지통 표를 더하고 논문은 그대로")
+    // 다른 테스트가 쓰는 개수에 맞춰 정리한다(Put Back이 다시 만든 Ref, 되돌린 논문 H).
+    if let ref = try paths().first(where: { $0.value == "Ref" })?.key { _ = try ws.deleteCollection(ref) }
+    for id in hBack3 { _ = try ws.moveToTrash([id]) }
+    try wsLib.db.run("DELETE FROM trash")
 
     // workspace가 없으면 아무것도 바꾸지 않는다.
     var gone = false

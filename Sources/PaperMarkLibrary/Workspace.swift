@@ -6,7 +6,7 @@ import PDFKit
 public struct Workspace {
     public let library: Library
     public let root: URL
-    private var fm: FileManager { .default }
+    var fm: FileManager { .default }
     /// 지울 파일·폴더를 휴지통으로 보낸다. 검사에서는 바로 지우게 바꾼다.
     /// 휴지통으로 보내고 휴지통 안의 위치를 돌려준다(되살릴 때 쓴다).
     public var trash: (URL) throws -> URL? = { url in
@@ -99,16 +99,16 @@ public struct Workspace {
         }
     }
 
-    private func url(_ relative: String) -> URL {
+    func url(_ relative: String) -> URL {
         relative.isEmpty ? root : root.appendingPathComponent(relative)
     }
 
-    private func isDirectory(_ url: URL) -> Bool {
+    func isDirectory(_ url: URL) -> Bool {
         var dir: ObjCBool = false
         return fm.fileExists(atPath: url.path, isDirectory: &dir) && dir.boolValue
     }
 
-    private func currentPaths() throws -> [Int64: String] { Self.paths(of: try library.collections()) }
+    func currentPaths() throws -> [Int64: String] { Self.paths(of: try library.collections()) }
 
     // MARK: 컬렉션 만들기·이름 바꾸기·지우기
 
@@ -169,59 +169,26 @@ public struct Workspace {
         return (pdfs, try homeItems(under: path).count)
     }
 
-    /// 폴더째 휴지통으로 보내고, 원본 자리가 그 안인 논문을 지운다. 참조는 소속만 사라진다(하위 컬렉션도 함께).
-    /// 되살릴 때 쓸 스냅숏을 돌려준다.
+    /// 컬렉션을 지운다. 원본 자리가 그 안인 논문은 서재 휴지통으로 보내고(PDF는 `.Quillo/Trash`로 옮긴다),
+    /// 남은 폴더(논문이 아닌 파일, 하위 폴더)는 macOS 휴지통으로 보낸다. 참조는 소속만 사라진다(하위 컬렉션도 함께).
+    /// PDF를 옮기지 못한 논문이 있으면 컬렉션과 폴더는 그대로 두고 오류를 던진다(옮긴 논문은 휴지통에 있다).
+    /// 되살릴 때 쓸 컬렉션 스냅숏과 휴지통 id를 돌려준다.
     @discardableResult
-    public func deleteCollection(_ id: Int64) throws -> DeletionSnapshot {
+    public func deleteCollection(_ id: Int64) throws -> (snapshot: DeletionSnapshot, trashed: [Int64]) {
         let paths = try currentPaths()
-        guard let path = paths[id] else { return DeletionSnapshot() }
-        let doomed = try homeItems(under: path)
+        guard let path = paths[id] else { return (DeletionSnapshot(), []) }
+        let result = try moveToTrash(try homeItems(under: path))
+        if let failure = result.failure { throw failure }
         let prefix = Self.key(path) + "/"
         let collections = paths.filter { $0.key == id || Self.key($0.value).hasPrefix(prefix) }.map(\.key)
-        var snapshot = try library.snapshot(items: doomed, collections: collections)
+        // 논문은 휴지통에 있으니 컬렉션과 참조 소속만 적어 둔다.
+        var snapshot = try library.snapshot(items: [], collections: collections)
         if isDirectory(url(path)) {
             guard isDirectory(root) else { throw Failure.missingRoot(root) }
             if let trashed = try trash(url(path)) { snapshot.files.append((path, trashed)) }
         }
-        try library.db.transaction {
-            for item in doomed { try library.deleteItem(item) }
-            try library.db.run("DELETE FROM collections WHERE id = ?", [.int(id)])
-        }
-        return snapshot
-    }
-
-    /// 논문들을 라이브러리에서 지우고 PDF를 휴지통으로 보낸다. 지우지 않는 다른 논문도 쓰는 PDF와 없는 파일은 건너뛴다.
-    /// PDF를 휴지통으로 보내지 못한 논문(Google Drive가 아직 올리는 중일 때 등)은 파일과 어긋나지 않게 라이브러리에 남기고,
-    /// 나머지는 지우고, 돌려주는 스냅숏의 failure(trashFailed)로 알린다. 스냅숏으로 지운 논문을 되살린다.
-    @discardableResult
-    public func deleteItems(_ ids: [Int64]) throws -> DeletionSnapshot {
-        guard isDirectory(root) else { throw Failure.missingRoot(root) }
-        let items = try library.items()
-        let doomed = Set(ids)
-        let kept = Set(items.filter { !doomed.contains($0.id) }.flatMap(\.attachments).map(Self.key))
-        var failed: [String] = [], reason = ""
-        var failedKeys: Set<String> = []
-        var trashed: [(String, URL)] = []
-        for path in Set(items.filter { doomed.contains($0.id) }.flatMap(\.attachments)) where !kept.contains(Self.key(path)) {
-            let file = Library.resolve(path, in: root)
-            guard fm.fileExists(atPath: file.path) else { continue }
-            do {
-                if let location = try trash(file) { trashed.append((path, location)) }
-            } catch {
-                failed.append(file.lastPathComponent)
-                failedKeys.insert(Self.key(path))
-                reason = (error as NSError).localizedFailureReason ?? error.localizedDescription
-            }
-        }
-        let keep = Set(items.filter { item in item.attachments.contains { failedKeys.contains(Self.key($0)) } }.map(\.id))
-        let deleting = ids.filter { !keep.contains($0) }
-        var snapshot = try library.snapshot(items: deleting)
-        snapshot.files = trashed
-        try library.db.transaction {
-            for id in deleting { try library.deleteItem(id) }
-        }
-        if !failed.isEmpty { snapshot.failure = Failure.trashFailed(failed.sorted(), reason) }
-        return snapshot
+        try library.db.run("DELETE FROM collections WHERE id = ?", [.int(id)])
+        return (snapshot, result.entries)
     }
 
     private func homeItems(under path: String) throws -> [Int64] {
@@ -384,16 +351,29 @@ public struct Workspace {
         public var homesAdded = 0
         /// 라이브러리에 없는 PDF(workspace 기준 경로).
         public var newFiles: [String] = []
+        /// Finder에서 지운 폴더(컬렉션을 지운 것)와, PDF를 찾지 못해 휴지통으로 보낸 논문 수.
+        public var removedFolders: [String] = []
+        public var trashedPapers = 0
+        /// 한꺼번에 많이 사라져 아무것도 하지 않은 것. 사용자가 확인하면 allowRemoval로 다시 맞춘다.
+        public var pendingRemoval: PendingRemoval?
 
         public init(newFiles: [String] = []) { self.newFiles = newFiles }
 
         public var changed: Bool {
-            relinked + createdCollections + renamedCollections + deletedCollections + createdFolders + homesAdded > 0
+            relinked + createdCollections + renamedCollections + deletedCollections + createdFolders + homesAdded + trashedPapers > 0
         }
     }
 
+    public struct PendingRemoval: Equatable {
+        public var folders: [String]
+        public var papers: Int
+        public init(folders: [String], papers: Int) { (self.folders, self.papers) = (folders, papers) }
+    }
+
     /// 폴더 트리와 DB를 맞춘다(§10.2). createMissingFolders면 폴더가 없는 컬렉션은 지우지 않고 폴더를 만든다(처음 쓸 때).
-    public func reconcile(createMissingFolders: Bool = false) throws -> Report {
+    /// 사라진 컬렉션 폴더가 둘 이상이거나 논문의 절반 넘게 PDF를 잃으면(동기화가 꼬였을 수 있다) allowRemoval이 아닌 한
+    /// 아무것도 지우지 않고 pendingRemoval로 알린다.
+    public func reconcile(createMissingFolders: Bool = false, allowRemoval: Bool = false) throws -> Report {
         guard isDirectory(root) else { throw Failure.missingRoot(root) }
         let (folders, pdfs) = try scan()
         let folderByKey = Dictionary(folders.map { (Self.key($0), $0) }, uniquingKeysWith: { a, _ in a })
@@ -469,10 +449,14 @@ public struct Workspace {
             }
 
             // 2. 폴더가 사라진 컬렉션: 이름을 바꾼 것이면 따라가고, 아니면 지운다. 얕은 것부터.
+            //    그 안에 PDF가 있던 논문은 1단계에서 다시 찾지 못했으면 서재 휴지통으로 보낸다.
             let order = initialPaths.sorted { $0.value.split(separator: "/").count < $1.value.split(separator: "/").count }.map(\.key)
+            var vanished: [(id: Int64, path: String)] = []
             for id in order {
                 let paths = try currentPaths()
                 guard let path = paths[id], folderByKey[Self.key(path)] == nil else { continue }
+                // 사라진 폴더의 하위 폴더는 위 폴더와 함께 처리한다.
+                if vanished.contains(where: { Self.key(path).hasPrefix(Self.key($0.path) + "/") }) { continue }
                 if createMissingFolders {
                     try fm.createDirectory(at: url(path), withIntermediateDirectories: true)
                     report.createdFolders += 1
@@ -482,8 +466,30 @@ public struct Workspace {
                     try library.setCollection(id, name: (renamed as NSString).lastPathComponent, parent: .some(parent))
                     report.renamedCollections += 1
                 } else {
-                    try library.db.run("DELETE FROM collections WHERE id = ?", [.int(id)])
-                    report.deletedCollections += 1
+                    vanished.append((id, path))
+                }
+            }
+            if !vanished.isEmpty {
+                let prefixes = vanished.map { Self.key($0.path) + "/" }
+                let items = try library.items()
+                let orphans = items.filter { item in
+                    guard let first = item.attachments.first, !first.hasPrefix("/") else { return false }
+                    return prefixes.contains { Self.key(first).hasPrefix($0) } && !fm.fileExists(atPath: url(first).path)
+                }.map(\.id)
+                let withPDF = items.filter { !$0.attachments.isEmpty }.count
+                let massive = vanished.count >= 2 || (orphans.count >= 5 && orphans.count * 2 > withPDF)
+                if massive && !allowRemoval {
+                    report.pendingRemoval = PendingRemoval(folders: vanished.map(\.path).sorted(), papers: orphans.count)
+                } else {
+                    if !orphans.isEmpty {
+                        let result = try moveToTrash(orphans, reason: .finder)
+                        report.trashedPapers += result.entries.count
+                    }
+                    for (id, _) in vanished {
+                        try library.db.run("DELETE FROM collections WHERE id = ?", [.int(id)])
+                        report.deletedCollections += 1
+                    }
+                    report.removedFolders = vanished.map(\.path).sorted()
                 }
             }
 
@@ -550,7 +556,7 @@ public struct Workspace {
     }
 
     /// 폴더 경로에 맞는 컬렉션을 찾고, 없으면 부모부터 만든다.
-    private func ensureCollection(_ path: String, report: inout Report) throws -> Int64 {
+    func ensureCollection(_ path: String, report: inout Report) throws -> Int64 {
         var parent: Int64?
         var collections = try library.collections()
         for name in path.split(separator: "/").map(String.init) {

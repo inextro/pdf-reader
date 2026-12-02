@@ -18,6 +18,8 @@ if [ "${1:-}" != --keep-data ]; then
   rm -rf "${WORKSPACE:?}"
 fi
 mkdir -p "$WORKSPACE" "$EVIDENCE_ROOT"
+# cleanup.sh --purge deletes `orca computer` screenshots newer than this marker.
+[ -f "$RUN_ROOT/started" ] || touch "$RUN_ROOT/started"
 # A preset workspace skips the "Choose your workspace folder" sheet.
 defaults write "$BUNDLE_ID" libraryFolder "$WORKSPACE"
 

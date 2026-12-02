@@ -15,6 +15,14 @@ public enum LibraryBackup {
         public var deleted: [Deleted]
         /// 모든 태그 이름(붙은 논문이 없는 태그도). 1.0.10부터 적는다.
         public var tags: [String]?
+        /// 서재 휴지통(Recently Deleted)의 논문. 휴지통이 생긴 뒤부터 적는다.
+        public var trash: [Trashed]?
+    }
+
+    public struct Trashed: Codable, Equatable {
+        public var deletedAt: String
+        public var reason: TrashEntry.Reason
+        public var paper: TrashedPaper
     }
 
     public struct Item: Codable, Equatable {
@@ -68,7 +76,8 @@ public enum LibraryBackup {
                     collections: collections.sorted { $0.key < $1.key }
                         .map { Collection(key: $0.key, parent: $0.parentID.flatMap { keyOf[$0] }, name: $0.name,
                                           zoteroKey: zoteroKeyOf[$0.key]) },
-                    deleted: deleted, tags: try library.tags())
+                    deleted: deleted, tags: try library.tags(),
+                    trash: try library.trashEntries().map { Trashed(deletedAt: $0.deletedAt, reason: $0.reason, paper: $0.paper) })
     }
 
     /// 백업을 두는 workspace 안의 숨김 폴더. 숨김 폴더라 컬렉션으로 보지 않는다(Drive에는 올라간다).
@@ -223,6 +232,11 @@ public enum LibraryBackup {
                 tagID[name] = db.lastInsertID
             }
             result.tags = tagID.count
+            // 휴지통이 없던 때의 백업이면 지금 휴지통을 그대로 둔다.
+            if let trash = file.trash {
+                try db.run("DELETE FROM trash")
+                for t in trash.reversed() { try library.insertTrash(t.paper, reason: t.reason, deletedAt: t.deletedAt) }
+            }
             for d in file.deleted {
                 try db.run("INSERT OR REPLACE INTO deleted_items (key, deleted_at) VALUES (?,?)",
                            [.text(d.key), .text(d.deletedAt)])
