@@ -92,6 +92,11 @@ choose (for example in Google Drive).
   DBLP…**, are compared with DBLP. Empty fields are filled in, arXiv papers that have been published get
   **Use Published Version**, and values that differ wait for you in **Needs Review** in the sidebar. Nothing you
   have is overwritten without your choice. Lookups go through the Chrome extension, so keep Chrome open.
+- **Recently Deleted.** Deleted papers move to **Recently Deleted** in the sidebar with their PDFs and stay for
+  30 days. **Put Back** returns them to their collections; **Empty Trash…** removes them for good. Papers whose
+  folder you delete in Finder go there too.
+- **Not in Library.** PDFs you put into the workspace folder yourself are listed under **Not in Library** in the
+  sidebar. Select them and click **Add to Library**; details are filled in from the DOI or arXiv ID on the first page.
 - **Find duplicates.** Papers that seem to be in the library twice (same DOI, arXiv number, or title) appear under
   **Duplicates** in the sidebar, and the info panel shows where the other copy is.
 - **Fix metadata in place.** Click any field in the info panel to edit it, like in Zotero. Fields you edit are
@@ -107,10 +112,11 @@ choose (for example in Google Drive).
   restore it when you choose the same workspace folder.
 - **Updates itself.** Once a day it checks GitHub for a new release and shows what's new, and **Install and
   Relaunch** updates it in place. Use **Quillo → Check for Updates…** any time, or turn off the daily check in Settings (`⌘,`). When
-  an update changes the Chrome extension, Quillo asks you to click **Reload** on it in Chrome.
+  an update changes the Chrome extension, the extension reloads itself.
 
 To install the Chrome extension, choose **Quillo → Install Chrome Extension…** and follow the steps. The
-extension is not in the Chrome Web Store; it is loaded unpacked from a folder Quillo keeps up to date.
+extension is not in the Chrome Web Store; it is loaded unpacked from a folder Quillo keeps up to date, and it reloads
+itself when Quillo updates it.
 
 ## Release notes
 

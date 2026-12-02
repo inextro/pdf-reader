@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.0
+
+- New: Recently Deleted. Deleted papers no longer disappear at once. They move, with their PDFs, to
+  **Recently Deleted** in the sidebar and stay there for 30 days. Select it to see them in the list, then
+  **Put Back** a paper to its collections and PDF location, or **Empty Trash…** / **Delete Immediately…** (`⌘⌫`)
+  to remove them for good. Deleting a collection moves its papers there too, and `⌘Z` still undoes a delete.
+  The PDFs are kept in the hidden `.Quillo/Trash` folder of your workspace, and the backup includes the trash.
+- New: When you delete a collection's folder in Finder, its papers whose PDFs can't be found elsewhere move to
+  Recently Deleted and Quillo tells you. If several folders disappear at once (for example while Google Drive is
+  syncing), Quillo changes nothing and asks first.
+- Changed: **Unlinked PDFs** is now **Not in Library**, and selecting it shows the PDFs in the list instead of a
+  separate window. Select files and click **Add to Library**, or right-click to open one or show it in Finder.
+- Changed: The Chrome extension reloads itself after Quillo updates it, so you no longer need to click **Reload**
+  in Chrome. This update asks you to click it once more.
+
 ## 1.3.1
 
 - Fixed: The citation preview no longer spills over the sidebar or the Claude panel when the link is near the edge of
